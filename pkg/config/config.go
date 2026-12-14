@@ -117,14 +117,34 @@ type Settings struct {
 
 // Default returns the out-of-the-box hyperparameters, matching the
 // original C implementation's hardcoded constants (env.c/model.c) except
-// where noted in docs/05-porting-notes.md.
+// where noted in docs/05-porting-notes.md and for LearningRate (see its
+// own note immediately below).
 func Default() Settings {
 	return Settings{
-		Epochs:             2000,
-		RolloutSize:        64,
-		EpisodeLen:         100,
-		Gamma:              0.99,
-		LearningRate:       0.05,
+		Epochs:      2000,
+		RolloutSize: 64,
+		EpisodeLen:  100,
+		Gamma:       0.99,
+		// LearningRate: lowered from the original C implementation's
+		// 0.05 to 0.001, 2026-12-14. 0.05 was tuned for that small
+		// toy grid-world and is wildly too high for a non-trivial
+		// policy network: a caller that builds a Settings for a real
+		// task (mc-rsi-trainer's 128-wide, 27-action Minecraft
+		// policy, say) without overriding LearningRate inherits this
+		// value by default, and found live, 2026-12-14, that it
+		// reliably detonates the very first PPO update (cold value
+		// function -> huge GAE advantages -> one oversized Adam step)
+		// into permanent softmax/ReLU saturation: policy entropy and
+		// policy gradient norm pinned at exactly 0 from epoch ~2
+		// onward, for the rest of the run, with no recovery - the
+		// value network keeps training normally throughout, since
+		// only the policy head's own output saturates. 0.001 is the
+		// value mc-rsi-trainer's own production run already found
+		// necessary and has used safely for weeks (its own
+		// trainer-config-recurrent.json) - this just makes that the
+		// shared default instead of something every caller has to
+		// remember to override by hand.
+		LearningRate:       0.001,
 		GridSize:           36,
 		HiddenSize:         128,
 		Seed:               42,
