@@ -34,12 +34,14 @@ func smallTestSettings() config.Settings {
 
 func smallTestConfig() Config {
 	return Config{
-		NumSubgoals:      3,
-		SubgoalInterval:  4,
-		MetaHiddenSize:   8,
-		SubHiddenSize:    8,
-		MetaLearningRate: 0.01,
-		SubLearningRate:  0.01,
+		NumSubgoals:         3,
+		SubgoalInterval:     4,
+		MetaHiddenSize:      8,
+		SubHiddenSize:       8,
+		MetaLearningRate:    0.01,
+		SubLearningRate:     0.01,
+		MetaNumHiddenLayers: 2,
+		SubNumHiddenLayers:  2,
 	}
 }
 
@@ -134,12 +136,14 @@ func TestTrainingImprovesAverageReturn(t *testing.T) {
 	settings.MinibatchSize = 32
 
 	cfg := Config{
-		NumSubgoals:      3,
-		SubgoalInterval:  5,
-		MetaHiddenSize:   16,
-		SubHiddenSize:    16,
-		MetaLearningRate: 0.003,
-		SubLearningRate:  0.003,
+		NumSubgoals:         3,
+		SubgoalInterval:     5,
+		MetaHiddenSize:      16,
+		SubHiddenSize:       16,
+		MetaLearningRate:    0.003,
+		SubLearningRate:     0.003,
+		MetaNumHiddenLayers: 2,
+		SubNumHiddenLayers:  2,
 	}
 
 	trainer, err := New(settings, cfg, hierarchicalGridWorldFactory(settings.GridSize), nil)

@@ -31,6 +31,29 @@ type Config struct {
 	// distinct.
 	MetaLearningRate float32
 	SubLearningRate  float32
+	// MetaNumHiddenLayers and SubNumHiddenLayers are the meta-controller's
+	// and every sub-policy's MLP hidden-layer depth, respectively, kept
+	// separate for the same reason as the hidden sizes/learning rates
+	// above. See
+	// docs/plans/21-hierarchical-recurrence-and-configurable-depth.md,
+	// Part A — this is actorcritic.NewParams' already-existing
+	// numHiddenLayers knob, previously hardcoded to 2 at both of
+	// trainer.go's call sites.
+	MetaNumHiddenLayers int
+	SubNumHiddenLayers  int
+	// MetaChunkLen is the meta-controller's fixed BPTT chunk length, used
+	// only by NewRecurrent (see
+	// docs/plans/21-hierarchical-recurrence-and-configurable-depth.md,
+	// Part B). Every sub-policy's chunk length is instead always
+	// SubgoalInterval itself — one activation interval already is
+	// exactly one chunk (see HierarchicalRecurrentRollout's own doc
+	// comment) — so there is no separate SubChunkLen knob. Validate only
+	// requires this to be non-negative (0 is a valid "unset" value for a
+	// caller that only ever uses the non-recurrent New), mirroring
+	// config.Settings.RecurrentChunkLen's own weak-in-Validate/
+	// strict-in-constructor split with pkg/ppo.newRecurrentTrainer;
+	// NewRecurrent itself requires this to be positive.
+	MetaChunkLen int
 }
 
 // Validate reports whether cfg describes a usable hierarchical
@@ -53,6 +76,15 @@ func (cfg Config) Validate() error {
 	}
 	if cfg.SubLearningRate <= 0 {
 		return fmt.Errorf("hierarchical: sub_learning_rate must be positive, got %g", cfg.SubLearningRate)
+	}
+	if cfg.MetaNumHiddenLayers <= 0 {
+		return fmt.Errorf("hierarchical: meta_num_hidden_layers must be positive, got %d", cfg.MetaNumHiddenLayers)
+	}
+	if cfg.SubNumHiddenLayers <= 0 {
+		return fmt.Errorf("hierarchical: sub_num_hidden_layers must be positive, got %d", cfg.SubNumHiddenLayers)
+	}
+	if cfg.MetaChunkLen < 0 {
+		return fmt.Errorf("hierarchical: meta_chunk_len must not be negative, got %d", cfg.MetaChunkLen)
 	}
 	return nil
 }

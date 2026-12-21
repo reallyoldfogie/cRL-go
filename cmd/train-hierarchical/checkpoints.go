@@ -41,3 +41,36 @@ func saveCheckpointToDir(dir string, trainer *hierarchical.Trainer, environmentI
 		return trainer.SaveFile(path, environmentID, metadata)
 	})
 }
+
+// recurrentCheckpointPrefix is -recurrent's own distinct prefix, so a
+// -checkpoint-dir shared between a non-recurrent and a recurrent run
+// (or switched between runs) never confuses one's checkpoints for the
+// other's — see checkpoint.Path/checkpoint.Latest.
+const recurrentCheckpointPrefix = "hierarchical-recurrent"
+
+// recurrentResumeState is resumeState for a RecurrentTrainer; see its
+// own doc comment, which this otherwise matches exactly.
+type recurrentResumeState = checkpoint.Resumed[*hierarchical.RecurrentInitialParams]
+
+// resumeRecurrentFromCheckpointDir is resumeFromCheckpointDir for a
+// RecurrentTrainer; see its own doc comment, which this otherwise
+// matches exactly.
+func resumeRecurrentFromCheckpointDir(dir, environmentID string, numSubgoals int) (recurrentResumeState, error) {
+	return checkpoint.Resume(dir, recurrentCheckpointPrefix, func(path string) (*hierarchical.RecurrentInitialParams, checkpoint.Metadata, error) {
+		meta, subs, metadata, err := hierarchical.RecurrentLoadFile(path, environmentID, numSubgoals)
+		if err != nil {
+			return nil, checkpoint.Metadata{}, err
+		}
+		return &hierarchical.RecurrentInitialParams{Meta: meta, Subs: subs}, metadata, nil
+	})
+}
+
+// saveRecurrentCheckpointToDir is saveCheckpointToDir for a
+// RecurrentTrainer; see its own doc comment, which this otherwise
+// matches exactly.
+func saveRecurrentCheckpointToDir(dir string, trainer *hierarchical.RecurrentTrainer, environmentID string, epoch int, bestReturn float32, totalUpdates int) error {
+	metadata := checkpoint.Metadata{Epoch: epoch, BestReturn: bestReturn, TotalUpdates: totalUpdates}
+	return checkpoint.Save(dir, recurrentCheckpointPrefix, epoch, func(path string) error {
+		return trainer.SaveFile(path, environmentID, metadata)
+	})
+}

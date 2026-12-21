@@ -103,6 +103,25 @@ func (dst *Matrix) FillColumn(col int, value float32) {
 	}
 }
 
+// WithExtraColumns returns a new Rows x (m.Cols+addCols) matrix: m's own
+// columns unchanged in place and value, addCols new columns appended on
+// the right, zero-valued. m itself is unmodified. Row-major storage
+// means growing the column count (unlike the row count — see how
+// actorcritic's growPolicyHeadRows appends rows directly to Data) can't
+// just append to the end of Data; every row has to be copied into its
+// new, wider stride. Used by actorcritic.growTrunkInputSize to widen an
+// input layer that must keep computing exactly the same function for
+// every input whose new trailing components are zero — see that
+// caller's own doc comment for why zero, not any other value, is
+// correct here specifically.
+func (m *Matrix) WithExtraColumns(addCols int) *Matrix {
+	out := New(m.Rows, m.Cols+addCols)
+	for r := 0; r < m.Rows; r++ {
+		copy(out.Data[r*out.Cols:r*out.Cols+m.Cols], m.Data[r*m.Cols:(r+1)*m.Cols])
+	}
+	return out
+}
+
 func checkSameShape(a, b *Matrix) error {
 	if a.Rows != b.Rows || a.Cols != b.Cols {
 		return fmt.Errorf("mat: shape mismatch: %dx%d vs %dx%d", a.Rows, a.Cols, b.Rows, b.Cols)

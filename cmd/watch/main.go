@@ -6,7 +6,8 @@
 //
 // It supports checkpoints saved by cmd/train (REINFORCE, pkg/policy),
 // cmd/train-ppo (PPO, pkg/actorcritic), and cmd/train-hierarchical
-// (hierarchical, pkg/hierarchical, via hierarchical.Actor).
+// (hierarchical, pkg/hierarchical, via hierarchical.Actor or, with
+// -recurrent, hierarchical.RecurrentActor).
 package main
 
 import (
@@ -45,6 +46,7 @@ func run(args []string) error {
 	seed := fs.Uint64("seed", 1, "seed for the environment's own randomness (e.g. food/goal placement) and action sampling")
 	numSubgoals := fs.Int("num-subgoals", 4, "number of subgoals the checkpoint's meta-controller chooses among (only used with -algo=hierarchical; must match the training run's -num-subgoals)")
 	subgoalInterval := fs.Int("subgoal-interval", 8, "environment steps between meta-controller decisions (only used with -algo=hierarchical; must match the training run's -subgoal-interval)")
+	recurrentFlag := fs.Bool("recurrent", false, "load an LSTM-recurrent hierarchical checkpoint (only used with -algo=hierarchical; must match the training run's -recurrent)")
 	decisionLogOut := fs.String("decision-log-out", "", "optional path to write one pkg/decisionlog.Record per step, as newline-delimited JSON, for later replay/analysis")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -66,7 +68,7 @@ func run(args []string) error {
 	// shape.
 	environmentID := fmt.Sprintf("%s:%d", *envName, *gridSize)
 
-	act, reset, err := newActFunc(*algo, *checkpointPath, environmentID, *numSubgoals, *subgoalInterval)
+	act, reset, err := newActFunc(*algo, *checkpointPath, environmentID, *numSubgoals, *subgoalInterval, *recurrentFlag)
 	if err != nil {
 		return err
 	}
@@ -186,25 +188,30 @@ func newWatchEnv(envName string, gridSize int, rng *rand.Rand) (rl.Environment, 
 // actFunc samples one decision from an observation, returning the
 // rl.Decision that determined the environment action; an optional extra
 // line of algorithm-specific context to print alongside it (empty for
-// policy.Actor/actorcritic.Actor; hierarchical.Actor uses it to report
-// the currently-active subgoal and whether a new meta-decision was just
-// made); and the same context as structured data (nil where extra is
-// empty) for decisionlog.Record.Extra, since extra's formatted string
-// can't be losslessly recovered into structured data — see
-// docs/plans/18-shared-decision-logging-format.md.
+// policy.Actor/actorcritic.Actor; hierarchical.Actor/RecurrentActor uses
+// it to report the currently-active subgoal and whether a new
+// meta-decision was just made); and the same context as structured data
+// (nil where extra is empty) for decisionlog.Record.Extra, since extra's
+// formatted string can't be losslessly recovered into structured data —
+// see docs/plans/18-shared-decision-logging-format.md.
 type actFunc func(obs rl.Observation, rng *rand.Rand) (decision rl.Decision, extra string, extraFields map[string]any, err error)
 
 // newActFunc loads the checkpoint at checkpointPath as the algorithm
 // named by algo, returning an actFunc that samples from it and a reset
 // func to call once per episode, before the first actFunc call of that
-// episode (a no-op for policy/actorcritic; hierarchical.Actor needs it
-// to clear which subgoal is active, since it's the only stateful Actor
-// here — see pkg/hierarchical/actor.go). Every case uses ActWithInfo
-// rather than Act so watch mode can display why an action was chosen
-// (its sampled probability, and a value estimate when available), not
-// only which action was chosen — see
-// docs/plans/16-decision-auditing-and-explainability.md.
-func newActFunc(algo, checkpointPath, environmentID string, numSubgoals, subgoalInterval int) (actFunc, func(), error) {
+// episode (a no-op for policy/actorcritic; hierarchical.Actor/
+// RecurrentActor need it to clear which subgoal is active, since
+// they're the only stateful Actors here — see pkg/hierarchical/actor.go,
+// recurrent_actor.go). Every case uses ActWithInfo rather than Act so
+// watch mode can display why an action was chosen (its sampled
+// probability, and a value estimate when available), not only which
+// action was chosen — see
+// docs/plans/16-decision-auditing-and-explainability.md. recurrent is
+// only consulted for algo=="hierarchical" — see
+// docs/plans/21-hierarchical-recurrence-and-configurable-depth.md's own
+// "-recurrent, ahead of flat" scoping note for why this flag exists here
+// before any non-hierarchical algo gets one.
+func newActFunc(algo, checkpointPath, environmentID string, numSubgoals, subgoalInterval int, recurrent bool) (actFunc, func(), error) {
 	noopReset := func() {}
 
 	switch algo {
@@ -235,11 +242,40 @@ func newActFunc(algo, checkpointPath, environmentID string, numSubgoals, subgoal
 			return decision, "", nil, err
 		}, noopReset, nil
 	case "hierarchical":
+		if recurrent {
+			meta, subs, _, err := hierarchical.RecurrentLoadFile(checkpointPath, environmentID, numSubgoals)
+			if err != nil {
+				return nil, nil, fmt.Errorf("loading checkpoint: %w", err)
+			}
+			actor, err := hierarchical.NewRecurrentActor(meta, subs, subgoalInterval)
+			if err != nil {
+				return nil, nil, err
+			}
+			return func(obs rl.Observation, rng *rand.Rand) (rl.Decision, string, map[string]any, error) {
+				decision, err := actor.ActWithInfo(obs, rng)
+				if err != nil {
+					return rl.Decision{}, "", nil, err
+				}
+				extra := fmt.Sprintf("subgoal=%d", decision.ActiveSubgoal)
+				extraFields := map[string]any{"active_subgoal": int(decision.ActiveSubgoal)}
+				if decision.MetaDecisionMade {
+					extra += fmt.Sprintf(" (new, meta-prob=%.3f)", decision.MetaDecision.Probabilities[decision.MetaDecision.Action])
+					extraFields["meta_decision_made"] = true
+					extraFields["meta_decision"] = decision.MetaDecision
+				}
+				return decision.SubDecision, extra, extraFields, nil
+			}, actor.Reset, nil
+		}
+
 		meta, subs, _, err := hierarchical.LoadFile(checkpointPath, environmentID, numSubgoals)
 		if err != nil {
 			return nil, nil, fmt.Errorf("loading checkpoint: %w", err)
 		}
-		actor, err := hierarchical.NewActor(meta, subs, subgoalInterval)
+		subPolicies := make(map[hierarchical.Subgoal]*actorcritic.Params, len(subs))
+		for subgoal, params := range subs {
+			subPolicies[subgoal] = params.Policy
+		}
+		actor, err := hierarchical.NewActor(meta.Policy, subPolicies, subgoalInterval)
 		if err != nil {
 			return nil, nil, err
 		}

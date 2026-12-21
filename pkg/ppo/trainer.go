@@ -321,7 +321,7 @@ func (tr *Trainer) RunEpoch(ctx context.Context, epoch int) (EpochStats, error) 
 
 	shuffleRNG := reinforce.WorkerRNG(tr.settings.Seed, epoch, shuffleWorkerIndex)
 	updateCount := 0
-	var diagnostics epochDiagnostics
+	var diagnostics EpochDiagnostics
 	for range tr.settings.PPOEpochs {
 		shuffleRNG.Shuffle(len(steps), func(i, j int) {
 			steps[i], steps[j] = steps[j], steps[i]
@@ -344,16 +344,7 @@ func (tr *Trainer) RunEpoch(ctx context.Context, epoch int) (EpochStats, error) 
 			// docs/plans/09-concurrency-safe-live-inference.md.
 			tr.policyParams.Lock()
 			tr.valueParams.Lock()
-			diagnosticsForBatch := tr.trainOnMinibatch(steps[start:end])
-			diagnostics.policyLossSum += diagnosticsForBatch.policyLossSum
-			diagnostics.valueLossSum += diagnosticsForBatch.valueLossSum
-			diagnostics.entropySum += diagnosticsForBatch.entropySum
-			diagnostics.steps += diagnosticsForBatch.steps
-			diagnostics.gradientNormSum += diagnosticsForBatch.gradientNormSum
-			diagnostics.appliedNormSum += diagnosticsForBatch.appliedNormSum
-			diagnostics.policyGradNormSum += diagnosticsForBatch.policyGradNormSum
-			diagnostics.valueGradNormSum += diagnosticsForBatch.valueGradNormSum
-			diagnostics.updates += diagnosticsForBatch.updates
+			diagnostics.Add(tr.trainOnMinibatch(steps[start:end]))
 			tr.valueParams.Unlock()
 			tr.policyParams.Unlock()
 			updateCount++
@@ -367,8 +358,8 @@ func (tr *Trainer) RunEpoch(ctx context.Context, epoch int) (EpochStats, error) 
 		}
 	}
 
-	policyLoss, valueLoss, entropy, gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm := diagnostics.averages()
-	advantageMean, advantageStd, advantageMin, advantageMax := finishAdvantageStats(rawAdvantages)
+	policyLoss, valueLoss, entropy, gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm := diagnostics.Averages()
+	advantageMean, advantageStd, advantageMin, advantageMax := FinishAdvantageStats(rawAdvantages)
 	return EpochStats{
 		Epoch:               epoch,
 		AverageReturn:       returnSum / float32(len(scored)),
@@ -537,14 +528,14 @@ func (tr *Trainer) collectRolloutsPool(ctx context.Context, epoch int) ([]*Rollo
 // one trunk between both heads, so a combined backward pass's gradient
 // at the trunk was an inseparable mix of both objectives. Now that
 // TrainingNetwork's PolicyActor and ValueActor are fully independent
-// networks (see its own doc comment), objectiveGradientNorm can read
+// networks (see its own doc comment), ObjectiveGradientNorm can read
 // each branch's exact contribution straight off the one combined pass's
 // already-accumulated gradients — mirroring
 // RecurrentTrainer.trainNetworkOnChunks, which solved the same problem
 // for the recurrent network the same way (see its doc comment at
 // pkg/ppo/recurrent_trainer.go).
-func (tr *Trainer) trainOnMinibatch(minibatch []trainingStep) epochDiagnostics {
-	var diagnostics epochDiagnostics
+func (tr *Trainer) trainOnMinibatch(minibatch []trainingStep) EpochDiagnostics {
+	var diagnostics EpochDiagnostics
 	cfg := LossConfig{ClipEpsilon: tr.settings.ClipEpsilon, EntropyCoef: tr.settings.EntropyCoef, ValueCoef: tr.settings.ValueCoef}
 	if len(minibatch) == 0 {
 		return diagnostics
@@ -556,14 +547,14 @@ func (tr *Trainer) trainOnMinibatch(minibatch []trainingStep) epochDiagnostics {
 		tr.network.SetStep(step.Action, step.OldLogProb, step.Advantage, step.Return)
 
 		tr.network.Graph.Forward()
-		diagnostics.observeStep(tr.network.PolicyActor.PolicyOutput.Val.Data, tr.network.ValueActor.ValueOutput.Val.Data[0], step.OldLogProb, step.Advantage, step.Return, step.Action, cfg)
+		diagnostics.ObserveStep(tr.network.PolicyActor.PolicyOutput.Val.Data, tr.network.ValueActor.ValueOutput.Val.Data[0], step.OldLogProb, step.Advantage, step.Return, step.Action, cfg)
 		tr.network.Graph.Backward()
 	}
 
-	policyGradientNorm := objectiveGradientNorm(tr.network.PolicyActor.Parameters(), len(minibatch))
-	valueGradientNorm := objectiveGradientNorm(tr.network.ValueActor.Parameters(), len(minibatch))
+	policyGradientNorm := ObjectiveGradientNorm(tr.network.PolicyActor.Parameters(), len(minibatch))
+	valueGradientNorm := ObjectiveGradientNorm(tr.network.ValueActor.Parameters(), len(minibatch))
 
-	diagnostics.observeUpdate(tr.adam.GradientNorm(len(minibatch)), tr.adam.AppliedGradientNorm(len(minibatch)), policyGradientNorm, valueGradientNorm)
+	diagnostics.ObserveUpdate(tr.adam.GradientNorm(len(minibatch)), tr.adam.AppliedGradientNorm(len(minibatch)), policyGradientNorm, valueGradientNorm)
 	tr.adam.Step(len(minibatch))
 	return diagnostics
 }

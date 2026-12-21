@@ -59,23 +59,7 @@ func Net2WiderNet(p *Params, newHiddenSize int, noiseStd float32, rng *rand.Rand
 
 	mapTo, count := widenMapping(rng, oldHiddenSize, newHiddenSize)
 
-	// Every hidden layer sits at a producer boundary (its own output
-	// feeds the next layer or a head, so its rows/bias always widen) and
-	// every layer but the first also sits at a consumer boundary (its
-	// input is the previous layer's now-wider output, so its columns
-	// widen too — layer 0's input is the actual observation, untouched
-	// by this). Each axis is widened independently — order between them
-	// doesn't matter, mirroring W1's original two-boundary handling.
-	hidden := make([]Layer, len(p.Hidden))
-	for i, layer := range p.Hidden {
-		w := layer.W
-		if i > 0 {
-			w = widenConsumerAxis(w, mapTo, count)
-		}
-		w = widenProducerAxis(w, mapTo, noiseStd, rng)
-		b := widenProducerAxis(layer.B, mapTo, noiseStd, rng)
-		hidden[i] = Layer{W: w, B: b}
-	}
+	hidden := widenHiddenLayers(p.Hidden, mapTo, count, noiseStd, rng)
 
 	wpi := widenConsumerAxis(p.Wpi, mapTo, count)
 	wv := widenConsumerAxis(p.Wv, mapTo, count)
@@ -85,6 +69,34 @@ func Net2WiderNet(p *Params, newHiddenSize int, noiseStd float32, rng *rand.Rand
 		Wpi:    wpi, Bpi: cloneMatrix(p.Bpi),
 		Wv: wv, Bv: cloneMatrix(p.Bv),
 	}, nil
+}
+
+// widenHiddenLayers widens every one of hidden's layers using an
+// already-drawn mapTo/count (see widenMapping) — the shared core of
+// Net2WiderNet and Net2WiderRecurrentNet, which both widen a trunk's
+// Hidden layers identically but differ in what they do with the
+// boundary just past the last one (Net2WiderNet's own Wpi/Wv heads vs.
+// Net2WiderRecurrentNet's LSTM).
+//
+// Every hidden layer sits at a producer boundary (its own output feeds
+// the next layer or whatever comes after it, so its rows/bias always
+// widen) and every layer but the first also sits at a consumer boundary
+// (its input is the previous layer's now-wider output, so its columns
+// widen too — layer 0's input is the actual observation, untouched by
+// this). Each axis is widened independently — order between them
+// doesn't matter, mirroring W1's original two-boundary handling.
+func widenHiddenLayers(hidden []Layer, mapTo, count []int, noiseStd float32, rng *rand.Rand) []Layer {
+	out := make([]Layer, len(hidden))
+	for i, layer := range hidden {
+		w := layer.W
+		if i > 0 {
+			w = widenConsumerAxis(w, mapTo, count)
+		}
+		w = widenProducerAxis(w, mapTo, noiseStd, rng)
+		b := widenProducerAxis(layer.B, mapTo, noiseStd, rng)
+		out[i] = Layer{W: w, B: b}
+	}
+	return out
 }
 
 // Net2DeeperNet returns a new Params with one extra hidden layer

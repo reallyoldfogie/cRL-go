@@ -44,23 +44,28 @@ type HierarchicalRollout struct {
 	MetaProbabilities [][]float32
 }
 
-// selectFromNetwork runs one forward pass over obs through net and
-// samples a category from its policy head — whether that category
-// represents a Subgoal (the meta-controller) or a primitive rl.Action
-// (a sub-policy) is entirely up to the caller, since both are scored
-// identically. Returns the sampled index, its log-probability, the
-// value head's estimate at obs, and the full distribution it was
-// sampled from (an independent copy, safe to keep past the next
-// Graph.Forward() call on net).
-func selectFromNetwork(net *actorcritic.InferenceNetwork, obs rl.Observation, rng *rand.Rand) (index int, logProb, value float32, probabilities []float32, err error) {
-	copy(net.Input.Val.Data, obs.Values)
-	net.Graph.Forward()
+// selectFromNetworks runs one forward pass each over obs through
+// policyNet and valueNet — two independent networks since Trainer now
+// trains policy and value as fully disjoint actorcritic.Params (see
+// ppo.TrainingNetwork's own doc comment) — and samples a category from
+// the policy head's output. Whether that category represents a Subgoal
+// (the meta-controller) or a primitive rl.Action (a sub-policy) is
+// entirely up to the caller, since both are scored identically. Returns
+// the sampled index, its log-probability, the value head's estimate at
+// obs, and the full distribution it was sampled from (an independent
+// copy, safe to keep past the next Graph.Forward() call on either
+// network).
+func selectFromNetworks(policyNet, valueNet *actorcritic.InferenceNetwork, obs rl.Observation, rng *rand.Rand) (index int, logProb, value float32, probabilities []float32, err error) {
+	copy(policyNet.Input.Val.Data, obs.Values)
+	copy(valueNet.Input.Val.Data, obs.Values)
+	policyNet.Graph.Forward()
+	valueNet.Graph.Forward()
 
-	action, probabilities, _, err := reinforce.SampleMaskedActionWithProbabilities(net.PolicyOutput.Val, nil, rng)
+	action, probabilities, _, err := reinforce.SampleMaskedActionWithProbabilities(policyNet.PolicyOutput.Val, nil, rng)
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	return int(action), actionLogProb(net.PolicyOutput.Val, action), net.ValueOutput.Val.Data[0], probabilities, nil
+	return int(action), actionLogProb(policyNet.PolicyOutput.Val, action), valueNet.ValueOutput.Val.Data[0], probabilities, nil
 }
 
 // actionLogProb mirrors pkg/ppo's identically-named, unexported
@@ -76,11 +81,11 @@ func actionLogProb(probs *mat.Matrix, action rl.Action) float32 {
 }
 
 // selectSubgoal runs one forward pass over obs through the
-// meta-controller network and samples a Subgoal, additionally returning
-// the full subgoal-probability distribution it was sampled from (see
-// HierarchicalRollout.MetaProbabilities).
-func selectSubgoal(net *actorcritic.InferenceNetwork, obs rl.Observation, rng *rand.Rand) (subgoal Subgoal, logProb, value float32, probabilities []float32, err error) {
-	index, logProb, value, probabilities, err := selectFromNetwork(net, obs, rng)
+// meta-controller's policy and value networks and samples a Subgoal,
+// additionally returning the full subgoal-probability distribution it
+// was sampled from (see HierarchicalRollout.MetaProbabilities).
+func selectSubgoal(policyNet, valueNet *actorcritic.InferenceNetwork, obs rl.Observation, rng *rand.Rand) (subgoal Subgoal, logProb, value float32, probabilities []float32, err error) {
+	index, logProb, value, probabilities, err := selectFromNetworks(policyNet, valueNet, obs, rng)
 	if err != nil {
 		return 0, 0, 0, nil, fmt.Errorf("hierarchical: selecting subgoal: %w", err)
 	}
@@ -95,8 +100,8 @@ func selectSubgoal(net *actorcritic.InferenceNetwork, obs rl.Observation, rng *r
 // drives envFactory and every sampling decision.
 func collectHierarchicalTrajectory(
 	ctx context.Context,
-	metaParams *actorcritic.Params,
-	subParams map[Subgoal]*actorcritic.Params,
+	metaParams *ppo.ActorCriticParams,
+	subParams map[Subgoal]*ppo.ActorCriticParams,
 	cfg Config,
 	envFactory reinforce.EnvFactory,
 	episodeLen int,
@@ -106,20 +111,48 @@ func collectHierarchicalTrajectory(
 	if err != nil {
 		return nil, fmt.Errorf("hierarchical: creating environment: %w", err)
 	}
+	return collectHierarchicalTrajectoryFromEnv(ctx, metaParams, subParams, cfg, env, episodeLen, rng)
+}
 
-	metaNet, err := actorcritic.NewInferenceNetwork(metaParams)
+// collectHierarchicalTrajectoryFromEnv is collectHierarchicalTrajectory's
+// shared core: it runs one episode against an already-constructed env
+// (only calling env.Reset to start it, never constructing a new one),
+// mirroring pkg/ppo/rollout.go's collectTrajectory/collectTrajectoryFromEnv
+// split, so it can back both collectHierarchicalTrajectory (builds env
+// fresh via an EnvFactory) and Trainer.collectRolloutsSequential/Pool (a
+// long-lived, reinforce.PersistentEnvFactory-built env or pool).
+func collectHierarchicalTrajectoryFromEnv(
+	ctx context.Context,
+	metaParams *ppo.ActorCriticParams,
+	subParams map[Subgoal]*ppo.ActorCriticParams,
+	cfg Config,
+	env rl.Environment,
+	episodeLen int,
+	rng *rand.Rand,
+) (*HierarchicalRollout, error) {
+	metaPolicyNet, err := actorcritic.NewInferenceNetwork(metaParams.Policy)
 	if err != nil {
-		return nil, fmt.Errorf("hierarchical: building meta-controller inference network: %w", err)
+		return nil, fmt.Errorf("hierarchical: building meta-controller policy inference network: %w", err)
+	}
+	metaValueNet, err := actorcritic.NewInferenceNetwork(metaParams.Value)
+	if err != nil {
+		return nil, fmt.Errorf("hierarchical: building meta-controller value inference network: %w", err)
 	}
 
-	subNets := make(map[Subgoal]*actorcritic.InferenceNetwork, cfg.NumSubgoals)
+	subPolicyNets := make(map[Subgoal]*actorcritic.InferenceNetwork, cfg.NumSubgoals)
+	subValueNets := make(map[Subgoal]*actorcritic.InferenceNetwork, cfg.NumSubgoals)
 	for i := range cfg.NumSubgoals {
 		subgoal := Subgoal(i)
-		net, err := actorcritic.NewInferenceNetwork(subParams[subgoal])
+		policyNet, err := actorcritic.NewInferenceNetwork(subParams[subgoal].Policy)
 		if err != nil {
-			return nil, fmt.Errorf("hierarchical: building sub-policy inference network for subgoal %d: %w", subgoal, err)
+			return nil, fmt.Errorf("hierarchical: building sub-policy policy inference network for subgoal %d: %w", subgoal, err)
 		}
-		subNets[subgoal] = net
+		valueNet, err := actorcritic.NewInferenceNetwork(subParams[subgoal].Value)
+		if err != nil {
+			return nil, fmt.Errorf("hierarchical: building sub-policy value inference network for subgoal %d: %w", subgoal, err)
+		}
+		subPolicyNets[subgoal] = policyNet
+		subValueNets[subgoal] = valueNet
 	}
 
 	observation, err := env.Reset(ctx)
@@ -139,7 +172,7 @@ func collectHierarchicalTrajectory(
 	// closes). These are function-level variables, reassigned (never
 	// redeclared) as each interval closes and the next one begins, so
 	// closeInterval's closure always sees the latest state.
-	activeSubgoal, metaLogProb, metaValue, metaProbability, err := selectSubgoal(metaNet, observation, rng)
+	activeSubgoal, metaLogProb, metaValue, metaProbability, err := selectSubgoal(metaPolicyNet, metaValueNet, observation, rng)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +202,7 @@ func collectHierarchicalTrajectory(
 
 	for range episodeLen {
 		augmented := augmentObservation(observation, activeSubgoal, cfg.NumSubgoals)
-		actionIndex, subLogProb, subValue, _, err := selectFromNetwork(subNets[activeSubgoal], augmented, rng)
+		actionIndex, subLogProb, subValue, _, err := selectFromNetworks(subPolicyNets[activeSubgoal], subValueNets[activeSubgoal], augmented, rng)
 		if err != nil {
 			return nil, fmt.Errorf("hierarchical: selecting action: %w", err)
 		}
@@ -203,7 +236,7 @@ func collectHierarchicalTrajectory(
 			closeInterval(false)
 
 			intervalObservation = observation
-			activeSubgoal, metaLogProb, metaValue, metaProbability, err = selectSubgoal(metaNet, intervalObservation, rng)
+			activeSubgoal, metaLogProb, metaValue, metaProbability, err = selectSubgoal(metaPolicyNet, metaValueNet, intervalObservation, rng)
 			if err != nil {
 				return nil, err
 			}

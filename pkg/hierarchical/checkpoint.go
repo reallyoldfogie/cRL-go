@@ -9,6 +9,7 @@ import (
 	"github.com/reallyoldfogie/cRL-go/pkg/actorcritic"
 	"github.com/reallyoldfogie/cRL-go/pkg/checkpoint"
 	"github.com/reallyoldfogie/cRL-go/pkg/mat"
+	"github.com/reallyoldfogie/cRL-go/pkg/ppo"
 )
 
 // CheckpointSchemaVersion identifies the on-disk shape of a saved
@@ -18,13 +19,20 @@ import (
 type CheckpointSchemaVersion int
 
 // checkpointSchemaVersionCurrent is the schema version Save writes.
-// Version 1 (exactly two hidden layers per network, named
-// w0/b0/w1/b1 rather than a "hidden" list) is still accepted by Load —
-// see migrateNetworkSchemaV1 — now that pkg/actorcritic's hidden-layer
-// depth is configurable
-// (docs/plans/20-configurable-depth-step-memory-and-dynamic-architecture.md,
-// Part A); Save never writes version 1 again.
-const checkpointSchemaVersionCurrent CheckpointSchemaVersion = 2
+//
+// Version 3 is a breaking format change from version 2: each network's
+// checkpoint entry now holds two independent trunkCheckpointData blobs
+// (Policy and Value) rather than one shared Hidden/Wpi/Wv, mirroring
+// Trainer's migration from one shared-trunk actorcritic.Params per
+// stream to split ppo.ActorCriticParams (Policy/Value as fully
+// independent networks — see Trainer's own doc comment for why). A
+// version-1 or version-2 checkpoint has no way to reconstruct
+// independent Policy/Value weights (both heads shared every hidden
+// layer, so there is nothing to split without inventing values that
+// were never trained) and is rejected by Load with a clear
+// "please retrain" error, rather than migrated — see
+// docs/plans/21-hierarchical-recurrence-and-configurable-depth.md.
+const checkpointSchemaVersionCurrent CheckpointSchemaVersion = 3
 
 // hiddenLayerData mirrors pkg/actorcritic's identically-named type
 // (duplicated rather than shared, for the same reason this package's
@@ -36,43 +44,33 @@ type hiddenLayerData struct {
 	B []float32 `json:"b"`
 }
 
-// networkCheckpointData is the on-disk JSON representation of one
-// actorcritic.Params' layer sizes and weight/bias data, reusing the
-// same field layout as pkg/actorcritic.checkpointData. It carries no
-// EnvironmentID/Metadata of its own — checkpointData below carries
-// those once for the whole N+1-network generation.
-//
-// W0/B0/W1/B1 are schema-version-1-only fields, read when
-// SchemaVersion is 1 (see migrateNetworkSchemaV1); Save never writes
-// them.
-type networkCheckpointData struct {
+// trunkCheckpointData is the on-disk JSON representation of one
+// actorcritic.Params branch's (a network's Policy or Value) layer sizes
+// and weight/bias data, reusing the same field layout as
+// pkg/actorcritic.checkpointData. Named "trunk" (rather than "network")
+// now that one *network* checkpoint entry (networkCheckpointData below)
+// needs two of these.
+type trunkCheckpointData struct {
 	InputSize  int `json:"input_size"`
 	HiddenSize int `json:"hidden_size"`
 	OutputSize int `json:"output_size"`
 
-	Hidden []hiddenLayerData `json:"hidden,omitempty"`
+	Hidden []hiddenLayerData `json:"hidden"`
 
 	Wpi []float32 `json:"wpi"`
 	Bpi []float32 `json:"bpi"`
 	Wv  []float32 `json:"wv"`
 	Bv  []float32 `json:"bv"`
-
-	W0 []float32 `json:"w0,omitempty"`
-	B0 []float32 `json:"b0,omitempty"`
-	W1 []float32 `json:"w1,omitempty"`
-	B1 []float32 `json:"b1,omitempty"`
 }
 
-// migrateNetworkSchemaV1 mirrors pkg/actorcritic's migrateSchemaV1:
-// a schema-1 network is always exactly two hidden layers, so mapping
-// its W0/B0, W1/B1 fields onto a 2-element Hidden list is lossless.
-func migrateNetworkSchemaV1(data networkCheckpointData) networkCheckpointData {
-	data.Hidden = []hiddenLayerData{
-		{W: data.W0, B: data.B0},
-		{W: data.W1, B: data.B1},
-	}
-	data.W0, data.B0, data.W1, data.B1 = nil, nil, nil, nil
-	return data
+// networkCheckpointData is the on-disk JSON representation of one
+// stream's (the meta-controller's or one sub-policy's) full
+// ppo.ActorCriticParams: its independent Policy and Value trunks. It
+// carries no EnvironmentID/Metadata of its own — checkpointData below
+// carries those once for the whole N+1-stream generation.
+type networkCheckpointData struct {
+	Policy trunkCheckpointData `json:"policy"`
+	Value  trunkCheckpointData `json:"value"`
 }
 
 // checkpointData is the on-disk JSON representation of a Trainer's
@@ -99,15 +97,15 @@ type checkpointData struct {
 	Subs []networkCheckpointData `json:"subs"`
 }
 
-// toNetworkData copies p's layer sizes and weight/bias data into the
+// toTrunkData copies p's layer sizes and weight/bias data into the
 // on-disk representation used by Save.
-func toNetworkData(p *actorcritic.Params) networkCheckpointData {
+func toTrunkData(p *actorcritic.Params) trunkCheckpointData {
 	hidden := make([]hiddenLayerData, len(p.Hidden))
 	for i, layer := range p.Hidden {
 		hidden[i] = hiddenLayerData{W: layer.W.Data, B: layer.B.Data}
 	}
 
-	return networkCheckpointData{
+	return trunkCheckpointData{
 		InputSize:  p.InputSize(),
 		HiddenSize: p.HiddenSize(),
 		OutputSize: p.OutputSize(),
@@ -119,8 +117,17 @@ func toNetworkData(p *actorcritic.Params) networkCheckpointData {
 	}
 }
 
+// toNetworkData converts params' Policy and Value branches into the
+// on-disk representation used by Save.
+func toNetworkData(params *ppo.ActorCriticParams) networkCheckpointData {
+	return networkCheckpointData{
+		Policy: toTrunkData(params.Policy),
+		Value:  toTrunkData(params.Value),
+	}
+}
+
 // networkField pairs a saved flat data slice with the matrix it should
-// be copied into, for the shape-validated copy loop in fromNetworkData,
+// be copied into, for the shape-validated copy loop in trunkFromData,
 // mirroring pkg/actorcritic.checkpointField.
 type networkField struct {
 	name string
@@ -128,16 +135,14 @@ type networkField struct {
 	src  []float32
 }
 
-// fromNetworkData reconstructs an actorcritic.Params from data (already
-// migrated to the current schema if it was schema 1 — see
-// migrateNetworkSchemaV1), rejecting it if any saved matrix's data
-// doesn't match the shape implied by data's saved layer sizes (e.g. a
-// truncated or hand-edited file). networkName (e.g. "meta-controller"
-// or "sub-policy 2") identifies which network a shape-mismatch error
-// refers to.
-func fromNetworkData(data networkCheckpointData, networkName string) (*actorcritic.Params, error) {
+// trunkFromData reconstructs an actorcritic.Params from data, rejecting
+// it if any saved matrix's data doesn't match the shape implied by
+// data's saved layer sizes (e.g. a truncated or hand-edited file).
+// branchName (e.g. "meta-controller policy" or "sub-policy 2 value")
+// identifies which network and branch a shape-mismatch error refers to.
+func trunkFromData(data trunkCheckpointData, branchName string) (*actorcritic.Params, error) {
 	if len(data.Hidden) == 0 {
-		return nil, fmt.Errorf("hierarchical: loading checkpoint: %s has no hidden layers", networkName)
+		return nil, fmt.Errorf("hierarchical: loading checkpoint: %s has no hidden layers", branchName)
 	}
 
 	hidden := make([]actorcritic.Layer, len(data.Hidden))
@@ -148,10 +153,10 @@ func fromNetworkData(data networkCheckpointData, networkName string) (*actorcrit
 		}
 		w := mat.New(data.HiddenSize, fanIn)
 		b := mat.New(data.HiddenSize, 1)
-		if err := copyNetworkField(networkField{name: fmt.Sprintf("hidden[%d].w", i), dst: w, src: layerData.W}, networkName); err != nil {
+		if err := copyNetworkField(networkField{name: fmt.Sprintf("hidden[%d].w", i), dst: w, src: layerData.W}, branchName); err != nil {
 			return nil, err
 		}
-		if err := copyNetworkField(networkField{name: fmt.Sprintf("hidden[%d].b", i), dst: b, src: layerData.B}, networkName); err != nil {
+		if err := copyNetworkField(networkField{name: fmt.Sprintf("hidden[%d].b", i), dst: b, src: layerData.B}, branchName); err != nil {
 			return nil, err
 		}
 		hidden[i] = actorcritic.Layer{W: w, B: b}
@@ -172,11 +177,27 @@ func fromNetworkData(data networkCheckpointData, networkName string) (*actorcrit
 		{name: "wv", dst: params.Wv, src: data.Wv},
 		{name: "bv", dst: params.Bv, src: data.Bv},
 	} {
-		if err := copyNetworkField(field, networkName); err != nil {
+		if err := copyNetworkField(field, branchName); err != nil {
 			return nil, err
 		}
 	}
 	return params, nil
+}
+
+// fromNetworkData reconstructs a ppo.ActorCriticParams from data's
+// independent Policy and Value trunks. networkName (e.g.
+// "meta-controller" or "sub-policy 2") identifies which network a
+// shape-mismatch error refers to.
+func fromNetworkData(data networkCheckpointData, networkName string) (*ppo.ActorCriticParams, error) {
+	policy, err := trunkFromData(data.Policy, networkName+" policy")
+	if err != nil {
+		return nil, err
+	}
+	value, err := trunkFromData(data.Value, networkName+" value")
+	if err != nil {
+		return nil, err
+	}
+	return &ppo.ActorCriticParams{Policy: policy, Value: value}, nil
 }
 
 // copyNetworkField copies f.src into f.dst, rejecting the checkpoint if
@@ -220,29 +241,27 @@ func (tr *Trainer) Save(w io.Writer, environmentID string, metadata checkpoint.M
 }
 
 // Load reads a checkpoint previously written by Trainer.Save from r,
-// returning the reconstructed meta-controller and sub-policy Params
-// (ready to pass to New via InitialParams) plus the checkpoint's saved
-// run-progress Metadata. It rejects a checkpoint whose EnvironmentID
-// doesn't match expectedEnvironmentID or whose saved subgoal count
-// doesn't match expectedNumSubgoals.
-func Load(r io.Reader, expectedEnvironmentID string, expectedNumSubgoals int) (*actorcritic.Params, map[Subgoal]*actorcritic.Params, checkpoint.Metadata, error) {
+// returning the reconstructed meta-controller and sub-policy
+// ppo.ActorCriticParams (ready to pass to New via InitialParams) plus
+// the checkpoint's saved run-progress Metadata. It rejects a checkpoint
+// whose EnvironmentID doesn't match expectedEnvironmentID or whose
+// saved subgoal count doesn't match expectedNumSubgoals.
+//
+// A checkpoint saved before the split-Policy/Value schema bump
+// (version 1 or 2 — see checkpointSchemaVersionCurrent's doc comment)
+// is rejected outright: there is no way to reconstruct independent
+// Policy/Value weights from a shared-trunk checkpoint without
+// inventing values that were never trained.
+func Load(r io.Reader, expectedEnvironmentID string, expectedNumSubgoals int) (*ppo.ActorCriticParams, map[Subgoal]*ppo.ActorCriticParams, checkpoint.Metadata, error) {
 	var data checkpointData
 	if err := json.NewDecoder(r).Decode(&data); err != nil {
 		return nil, nil, checkpoint.Metadata{}, fmt.Errorf("hierarchical: loading checkpoint: %w", err)
 	}
 
-	switch data.SchemaVersion {
-	case 1:
-		data.Meta = migrateNetworkSchemaV1(data.Meta)
-		for i, sub := range data.Subs {
-			data.Subs[i] = migrateNetworkSchemaV1(sub)
-		}
-	case checkpointSchemaVersionCurrent:
-		// already current
-	default:
+	if data.SchemaVersion != checkpointSchemaVersionCurrent {
 		return nil, nil, checkpoint.Metadata{}, fmt.Errorf(
-			"hierarchical: loading checkpoint: unsupported schema version %d",
-			data.SchemaVersion,
+			"hierarchical: loading checkpoint: unsupported schema version %d (want %d; a checkpoint saved before the split-Policy/Value schema bump cannot be loaded — please retrain)",
+			data.SchemaVersion, checkpointSchemaVersionCurrent,
 		)
 	}
 
@@ -270,7 +289,7 @@ func Load(r io.Reader, expectedEnvironmentID string, expectedNumSubgoals int) (*
 		return nil, nil, checkpoint.Metadata{}, err
 	}
 
-	subParams := make(map[Subgoal]*actorcritic.Params, data.NumSubgoals)
+	subParams := make(map[Subgoal]*ppo.ActorCriticParams, data.NumSubgoals)
 	for i, subData := range data.Subs {
 		params, err := fromNetworkData(subData, fmt.Sprintf("sub-policy %d", i))
 		if err != nil {
@@ -303,7 +322,7 @@ func (tr *Trainer) SaveFile(path string, environmentID string, metadata checkpoi
 
 // LoadFile is a convenience wrapper around Load that reads from the
 // file at path.
-func LoadFile(path string, expectedEnvironmentID string, expectedNumSubgoals int) (*actorcritic.Params, map[Subgoal]*actorcritic.Params, checkpoint.Metadata, error) {
+func LoadFile(path string, expectedEnvironmentID string, expectedNumSubgoals int) (*ppo.ActorCriticParams, map[Subgoal]*ppo.ActorCriticParams, checkpoint.Metadata, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, nil, checkpoint.Metadata{}, fmt.Errorf("hierarchical: loading checkpoint: %w", err)

@@ -9,6 +9,15 @@
 // counts. It also shares cmd/train-ppo's checkpoint flag conventions
 // (-checkpoint-in/-checkpoint-out, -checkpoint-dir/-checkpoint-interval)
 // — see checkpoints.go and docs/archive/plans/14-hierarchical-checkpointing.md.
+//
+// -recurrent switches the meta-controller and every sub-policy to an
+// LSTM-recurrent hierarchical.RecurrentTrainer instead of the default
+// feedforward hierarchical.Trainer — see
+// docs/plans/21-hierarchical-recurrence-and-configurable-depth.md, Part
+// B. Both trainers return the exact same hierarchical.EpochStats shape,
+// so the per-epoch print/metrics/checkpoint loop below is shared between
+// the two paths via the small runner interface; only trainer
+// construction and checkpoint save/load differ (buildTrainer).
 package main
 
 import (
@@ -34,6 +43,14 @@ func main() {
 	}
 }
 
+// runner is the common shape of *hierarchical.Trainer and
+// *hierarchical.RecurrentTrainer that the per-epoch training loop in run
+// needs — both return the identical hierarchical.EpochStats, so the loop
+// itself needs no branching once it holds one of these.
+type runner interface {
+	RunEpoch(ctx context.Context, epoch int) (hierarchical.EpochStats, error)
+}
+
 func run(args []string) error {
 	fs := flag.NewFlagSet("train-hierarchical", flag.ContinueOnError)
 	overrides := config.RegisterFlags(fs)
@@ -47,6 +64,10 @@ func run(args []string) error {
 	subHiddenSize := fs.Int("sub-hidden-size", 16, "sub-policy hidden layer width")
 	metaLearningRate := fs.Float64("meta-learning-rate", 0.003, "meta-controller Adam learning rate")
 	subLearningRate := fs.Float64("sub-learning-rate", 0.003, "sub-policy Adam learning rate")
+	metaNumHiddenLayers := fs.Int("meta-num-hidden-layers", 2, "meta-controller hidden layer depth")
+	subNumHiddenLayers := fs.Int("sub-num-hidden-layers", 2, "sub-policy hidden layer depth")
+	recurrentFlag := fs.Bool("recurrent", false, "train a recurrent (LSTM) hierarchical agent instead of the default feedforward one — see hierarchical.RecurrentTrainer")
+	metaChunkLen := fs.Int("meta-chunk-len", 4, "meta-controller's fixed BPTT chunk length (only used with -recurrent; every sub-policy's chunk length is always -subgoal-interval — see hierarchical.Config.MetaChunkLen)")
 	checkpointIn := fs.String("checkpoint-in", "", "path to a checkpoint (see -checkpoint-out) to resume training from, instead of fresh meta-controller/sub-policies (optional)")
 	checkpointOut := fs.String("checkpoint-out", "", "path to save the trained meta-controller and sub-policy weights to after training completes (optional)")
 	checkpointDir := fs.String("checkpoint-dir", "", "directory to auto-resume the latest checkpoint from, and periodically save numbered checkpoints into (optional; independent of -checkpoint-in/-checkpoint-out)")
@@ -67,12 +88,18 @@ func run(args []string) error {
 	}
 
 	cfg := hierarchical.Config{
-		NumSubgoals:      *numSubgoals,
-		SubgoalInterval:  *subgoalInterval,
-		MetaHiddenSize:   *metaHiddenSize,
-		SubHiddenSize:    *subHiddenSize,
-		MetaLearningRate: float32(*metaLearningRate),
-		SubLearningRate:  float32(*subLearningRate),
+		NumSubgoals:         *numSubgoals,
+		SubgoalInterval:     *subgoalInterval,
+		MetaHiddenSize:      *metaHiddenSize,
+		SubHiddenSize:       *subHiddenSize,
+		MetaLearningRate:    float32(*metaLearningRate),
+		SubLearningRate:     float32(*subLearningRate),
+		MetaNumHiddenLayers: *metaNumHiddenLayers,
+		SubNumHiddenLayers:  *subNumHiddenLayers,
+		// MetaChunkLen is only read by hierarchical.NewRecurrent (see
+		// Config's own doc comment); harmless to always set, since the
+		// non-recurrent hierarchical.New never looks at it.
+		MetaChunkLen: *metaChunkLen,
 	}
 
 	// environmentID identifies the environment this checkpoint was
@@ -82,22 +109,6 @@ func run(args []string) error {
 	// every sub-policy's shape independent of the environment itself.
 	environmentID := fmt.Sprintf("hierarchicalgridworld:%d", settings.GridSize)
 
-	resume, err := resumeFromCheckpointDir(*checkpointDir, environmentID, cfg.NumSubgoals)
-	if err != nil {
-		return err
-	}
-
-	initial := resume.Params
-	if initial != nil && *checkpointIn != "" {
-		return fmt.Errorf("both -checkpoint-in and an existing checkpoint in -checkpoint-dir were found; use only one to resume from")
-	}
-	if initial == nil {
-		initial, err = loadInitialParams(*checkpointIn, environmentID, cfg.NumSubgoals)
-		if err != nil {
-			return err
-		}
-	}
-
 	envFactory := reinforce.EnvFactory(func(rng *rand.Rand) (rl.Environment, error) {
 		env, err := hierarchicalgridworld.New(settings.GridSize, rng)
 		if err != nil {
@@ -106,7 +117,8 @@ func run(args []string) error {
 		return hierarchicalgridworld.NewAdapter(env), nil
 	})
 
-	trainer, err := hierarchical.New(settings, cfg, envFactory, initial)
+	trainer, resumeStartEpoch, resumeBestReturn, resumeTotalUpdates, saveCheckpointDir, saveCheckpointOut, err :=
+		buildTrainer(*recurrentFlag, settings, cfg, envFactory, environmentID, *checkpointDir, *checkpointIn, *checkpointOut)
 	if err != nil {
 		return err
 	}
@@ -129,10 +141,10 @@ func run(args []string) error {
 	// needs it (e.g. a live environment that can block).
 	ctx := context.Background()
 
-	bestReturn := resume.BestReturn
-	totalUpdates := resume.TotalUpdates
+	bestReturn := resumeBestReturn
+	totalUpdates := resumeTotalUpdates
 
-	for epoch := resume.StartEpoch; epoch < settings.Epochs; epoch++ {
+	for epoch := resumeStartEpoch; epoch < settings.Epochs; epoch++ {
 		stats, err := trainer.RunEpoch(ctx, epoch)
 		if err != nil {
 			return err
@@ -167,7 +179,7 @@ func run(args []string) error {
 
 		interval := *checkpointInterval
 		if *checkpointDir != "" && interval > 0 && (epoch+1)%interval == 0 {
-			if err := saveCheckpointToDir(*checkpointDir, trainer, environmentID, epoch, bestReturn, totalUpdates); err != nil {
+			if err := saveCheckpointDir(epoch, bestReturn, totalUpdates); err != nil {
 				return fmt.Errorf("saving periodic checkpoint: %w", err)
 			}
 		}
@@ -179,19 +191,97 @@ func run(args []string) error {
 		}
 	}
 
-	if *checkpointDir != "" && settings.Epochs > resume.StartEpoch {
-		if err := saveCheckpointToDir(*checkpointDir, trainer, environmentID, settings.Epochs-1, bestReturn, totalUpdates); err != nil {
+	if *checkpointDir != "" && settings.Epochs > resumeStartEpoch {
+		if err := saveCheckpointDir(settings.Epochs-1, bestReturn, totalUpdates); err != nil {
 			return fmt.Errorf("saving final checkpoint: %w", err)
 		}
 	}
 
 	if *checkpointOut != "" {
 		metadata := checkpoint.Metadata{Epoch: settings.Epochs - 1, BestReturn: bestReturn, TotalUpdates: totalUpdates}
-		if err := trainer.SaveFile(*checkpointOut, environmentID, metadata); err != nil {
+		if err := saveCheckpointOut(metadata); err != nil {
 			return fmt.Errorf("saving checkpoint: %w", err)
 		}
 	}
 	return nil
+}
+
+// buildTrainer constructs either a *hierarchical.Trainer or a
+// *hierarchical.RecurrentTrainer (depending on recurrent), resuming from
+// checkpointDir/checkpointIn exactly like run's own pre-Phase-5 body did
+// for the non-recurrent case — duplicated per-path rather than
+// genericized beyond the small runner interface, matching this
+// codebase's existing cmd/ convention of a handful of duplicated lines
+// per binary over a shared abstraction. Returns the run-progress
+// counters to resume from and two closures (saveDir/saveOut) that save
+// trainer's own concrete type to -checkpoint-dir/-checkpoint-out without
+// run needing to know which concrete trainer type it holds.
+func buildTrainer(
+	recurrent bool,
+	settings config.Settings,
+	cfg hierarchical.Config,
+	envFactory reinforce.EnvFactory,
+	environmentID, checkpointDir, checkpointIn, checkpointOut string,
+) (trainer runner, startEpoch int, bestReturn float32, totalUpdates int, saveDir func(epoch int, bestReturn float32, totalUpdates int) error, saveOut func(metadata checkpoint.Metadata) error, err error) {
+	if recurrent {
+		resume, err := resumeRecurrentFromCheckpointDir(checkpointDir, environmentID, cfg.NumSubgoals)
+		if err != nil {
+			return nil, 0, 0, 0, nil, nil, err
+		}
+
+		initial := resume.Params
+		if initial != nil && checkpointIn != "" {
+			return nil, 0, 0, 0, nil, nil, fmt.Errorf("both -checkpoint-in and an existing checkpoint in -checkpoint-dir were found; use only one to resume from")
+		}
+		if initial == nil {
+			initial, err = loadRecurrentInitialParams(checkpointIn, environmentID, cfg.NumSubgoals)
+			if err != nil {
+				return nil, 0, 0, 0, nil, nil, err
+			}
+		}
+
+		recurrentTrainer, err := hierarchical.NewRecurrent(settings, cfg, envFactory, initial)
+		if err != nil {
+			return nil, 0, 0, 0, nil, nil, err
+		}
+
+		saveDir = func(epoch int, bestReturn float32, totalUpdates int) error {
+			return saveRecurrentCheckpointToDir(checkpointDir, recurrentTrainer, environmentID, epoch, bestReturn, totalUpdates)
+		}
+		saveOut = func(metadata checkpoint.Metadata) error {
+			return recurrentTrainer.SaveFile(checkpointOut, environmentID, metadata)
+		}
+		return recurrentTrainer, resume.StartEpoch, resume.BestReturn, resume.TotalUpdates, saveDir, saveOut, nil
+	}
+
+	resume, err := resumeFromCheckpointDir(checkpointDir, environmentID, cfg.NumSubgoals)
+	if err != nil {
+		return nil, 0, 0, 0, nil, nil, err
+	}
+
+	initial := resume.Params
+	if initial != nil && checkpointIn != "" {
+		return nil, 0, 0, 0, nil, nil, fmt.Errorf("both -checkpoint-in and an existing checkpoint in -checkpoint-dir were found; use only one to resume from")
+	}
+	if initial == nil {
+		initial, err = loadInitialParams(checkpointIn, environmentID, cfg.NumSubgoals)
+		if err != nil {
+			return nil, 0, 0, 0, nil, nil, err
+		}
+	}
+
+	flatTrainer, err := hierarchical.New(settings, cfg, envFactory, initial)
+	if err != nil {
+		return nil, 0, 0, 0, nil, nil, err
+	}
+
+	saveDir = func(epoch int, bestReturn float32, totalUpdates int) error {
+		return saveCheckpointToDir(checkpointDir, flatTrainer, environmentID, epoch, bestReturn, totalUpdates)
+	}
+	saveOut = func(metadata checkpoint.Metadata) error {
+		return flatTrainer.SaveFile(checkpointOut, environmentID, metadata)
+	}
+	return flatTrainer, resume.StartEpoch, resume.BestReturn, resume.TotalUpdates, saveDir, saveOut, nil
 }
 
 // loadInitialParams loads the checkpoint at checkpointPath if one was
@@ -210,4 +300,18 @@ func loadInitialParams(checkpointPath, expectedEnvironmentID string, expectedNum
 		return nil, fmt.Errorf("loading checkpoint: %w", err)
 	}
 	return &hierarchical.InitialParams{Meta: meta, Subs: subs}, nil
+}
+
+// loadRecurrentInitialParams is loadInitialParams for -recurrent; see
+// its own doc comment, which this otherwise matches exactly.
+func loadRecurrentInitialParams(checkpointPath, expectedEnvironmentID string, expectedNumSubgoals int) (*hierarchical.RecurrentInitialParams, error) {
+	if checkpointPath == "" {
+		return nil, nil
+	}
+
+	meta, subs, _, err := hierarchical.RecurrentLoadFile(checkpointPath, expectedEnvironmentID, expectedNumSubgoals)
+	if err != nil {
+		return nil, fmt.Errorf("loading checkpoint: %w", err)
+	}
+	return &hierarchical.RecurrentInitialParams{Meta: meta, Subs: subs}, nil
 }

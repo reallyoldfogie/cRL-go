@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/reallyoldfogie/cRL-go/pkg/actorcritic"
 	"github.com/reallyoldfogie/cRL-go/pkg/checkpoint"
+	"github.com/reallyoldfogie/cRL-go/pkg/ppo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,16 +27,16 @@ func TestTrainerSaveLoadRoundTripPreservesWeights(t *testing.T) {
 	require.NoError(t, err)
 
 	wantMeta, wantSubs := trainer.Params()
-	assert.Equal(t, wantMeta.Hidden[0].W.Data, meta.Hidden[0].W.Data)
-	assert.Equal(t, wantMeta.Wpi.Data, meta.Wpi.Data)
-	assert.Equal(t, wantMeta.Wv.Data, meta.Wv.Data)
+	assert.Equal(t, wantMeta.Policy.Hidden[0].W.Data, meta.Policy.Hidden[0].W.Data)
+	assert.Equal(t, wantMeta.Policy.Wpi.Data, meta.Policy.Wpi.Data)
+	assert.Equal(t, wantMeta.Value.Wv.Data, meta.Value.Wv.Data)
 
 	require.Len(t, subs, cfg.NumSubgoals)
 	for i := range cfg.NumSubgoals {
 		subgoal := Subgoal(i)
-		assert.Equal(t, wantSubs[subgoal].Hidden[0].W.Data, subs[subgoal].Hidden[0].W.Data)
-		assert.Equal(t, wantSubs[subgoal].Wpi.Data, subs[subgoal].Wpi.Data)
-		assert.Equal(t, wantSubs[subgoal].Wv.Data, subs[subgoal].Wv.Data)
+		assert.Equal(t, wantSubs[subgoal].Policy.Hidden[0].W.Data, subs[subgoal].Policy.Hidden[0].W.Data)
+		assert.Equal(t, wantSubs[subgoal].Policy.Wpi.Data, subs[subgoal].Policy.Wpi.Data)
+		assert.Equal(t, wantSubs[subgoal].Value.Wv.Data, subs[subgoal].Value.Wv.Data)
 	}
 }
 
@@ -150,7 +150,7 @@ func TestNewRejectsIncompleteInitialParams(t *testing.T) {
 	meta, subs := original.Params()
 
 	// Deliberately omit subgoal 0 to build an incomplete bundle.
-	incompleteSubs := make(map[Subgoal]*actorcritic.Params, cfg.NumSubgoals-1)
+	incompleteSubs := make(map[Subgoal]*ppo.ActorCriticParams, cfg.NumSubgoals-1)
 	for i := 1; i < cfg.NumSubgoals; i++ {
 		incompleteSubs[Subgoal(i)] = subs[Subgoal(i)]
 	}

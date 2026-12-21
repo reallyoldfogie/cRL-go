@@ -89,7 +89,7 @@ type Settings struct {
 
 	// UpdateReservedCPUs is how many of runtime.NumCPU()'s cores
 	// RecurrentTrainer's parallel update phase (see
-	// pkg/ppo.updateWorkerCount) deliberately leaves unclaimed, so it
+	// pkg/ppo.UpdateWorkerCount) deliberately leaves unclaimed, so it
 	// doesn't compete for every core with whatever else shares the host
 	// (found live, 2026-11-23, mc-rsi-trainer: a live Minecraft server,
 	// Grafana, Prometheus and Docker all sharing one 6-core box with the

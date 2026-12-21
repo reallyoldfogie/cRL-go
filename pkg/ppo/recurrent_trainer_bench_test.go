@@ -19,17 +19,17 @@ func boolPtr(b bool) *bool { return &b }
 // BenchmarkRecurrentChunkTraining to replay. Built once per benchmark,
 // outside the timed loop, so every BatchSize sub-benchmark trains the
 // exact same workload.
-func benchmarkRecurrentChunks(b *testing.B, params *actorcritic.RecurrentParams, gridSize, episodeLen, chunkLen, numChunks int) []recurrentChunk {
+func benchmarkRecurrentChunks(b *testing.B, params *actorcritic.RecurrentParams, gridSize, episodeLen, chunkLen, numChunks int) []RecurrentChunk {
 	b.Helper()
 
-	var chunks []recurrentChunk
+	var chunks []RecurrentChunk
 	for i := 0; len(chunks) < numChunks; i++ {
 		rollout, err := collectRecurrentTrajectory(context.Background(), params, snakeEnvFactory(gridSize), episodeLen, rand.New(rand.NewPCG(uint64(9000+i), uint64(90001+i))))
 		if err != nil {
 			b.Fatalf("collecting rollout: %v", err)
 		}
 		advantages, returns := ComputeGAE(rollout.Rollout, 0.99, 0.95)
-		chunks = append(chunks, chunkRollout(rollout, advantages, returns, chunkLen, params.InputSize())...)
+		chunks = append(chunks, ChunkRollout(rollout, advantages, returns, chunkLen, params.InputSize())...)
 	}
 	return chunks[:numChunks]
 }
@@ -122,11 +122,11 @@ func BenchmarkRecurrentChunkTrainingProductionSize(b *testing.B) {
 
 // newUpdateReplicasForBench mirrors newUpdateReplicas exactly, except
 // batchSize is supplied directly instead of being derived from settings
-// via maxUpdateBatchSize — letting BenchmarkRecurrentChunkTrainingFullWorkerSplit
+// via MaxUpdateBatchSize — letting BenchmarkRecurrentChunkTrainingFullWorkerSplit
 // hold the worker count (and therefore how many cores trainOnChunkMinibatch
 // actually uses) fixed while varying only the per-worker batch size.
 func newUpdateReplicasForBench(params *actorcritic.RecurrentParams, settings config.Settings, lossCfg LossConfig, batchSize int) ([]*RecurrentTrainingNetwork, error) {
-	extra := updateWorkerCount(settings) - 1
+	extra := UpdateWorkerCount(settings) - 1
 	replicas := make([]*RecurrentTrainingNetwork, extra)
 	for i := range extra {
 		replica, err := NewRecurrentTrainingNetwork(params, settings.RecurrentChunkLen, batchSize, lossCfg)
@@ -141,13 +141,13 @@ func newUpdateReplicasForBench(params *actorcritic.RecurrentParams, settings con
 // newRecurrentTrainerForBench builds a *RecurrentTrainer by hand (same
 // shape as newRecurrentTrainer, minus the env-derived param/settings
 // validation this benchmark doesn't need), with every one of its
-// updateWorkerCount(settings) networks (tr.network plus every replica)
-// built at the given batchSize rather than at maxUpdateBatchSize(settings)
+// UpdateWorkerCount(settings) networks (tr.network plus every replica)
+// built at the given batchSize rather than at MaxUpdateBatchSize(settings)
 // — so passing batchSize=1 reproduces exactly how trainOnChunkMinibatch
 // behaved before this package's chunk-batching was added (one chunk, one
 // Forward/Backward call, per worker), still spread across the same
-// updateWorkerCount(settings) goroutines/cores as today's actual
-// behavior (batchSize=maxUpdateBatchSize(settings)) — isolating the
+// UpdateWorkerCount(settings) goroutines/cores as today's actual
+// behavior (batchSize=MaxUpdateBatchSize(settings)) — isolating the
 // effect of batching alone from the pre-existing per-core parallelism.
 func newRecurrentTrainerForBench(params *actorcritic.RecurrentParams, settings config.Settings, batchSize int) (*RecurrentTrainer, error) {
 	lossCfg := LossConfig{ClipEpsilon: settings.ClipEpsilon, EntropyCoef: settings.EntropyCoef, ValueCoef: settings.ValueCoef}
@@ -174,13 +174,13 @@ func newRecurrentTrainerForBench(params *actorcritic.RecurrentParams, settings c
 // BenchmarkRecurrentChunkTrainingFullWorkerSplit is
 // BenchmarkRecurrentChunkTraining's sequel: instead of a single
 // goroutine running trainNetworkOnChunks directly, it drives the real
-// trainOnChunkMinibatch entry point, so updateWorkerCount(settings)
+// trainOnChunkMinibatch entry point, so UpdateWorkerCount(settings)
 // goroutines (4 on this benchmark's host: runtime.NumCPU() minus the
-// default UpdateReservedCPUs=2 — see updateWorkerCount) each train their
+// default UpdateReservedCPUs=2 — see UpdateWorkerCount) each train their
 // own share of the minibatch concurrently, exactly as RecurrentTrainer.
 // RunEpoch does during real training. "sequential" forces every one of
 // those workers to batchSize=1 (today's worker-count, yesterday's
-// per-worker behavior); "batched" uses maxUpdateBatchSize(settings) —
+// per-worker behavior); "batched" uses MaxUpdateBatchSize(settings) —
 // 16 here, the sweet spot BenchmarkRecurrentChunkTraining found on a
 // single core — so the only thing this isolates is whether batching
 // still helps once it's compounding with the parallelism that already
@@ -219,9 +219,9 @@ func BenchmarkRecurrentChunkTrainingFullWorkerSplit(b *testing.B) {
 	chunks := benchmarkRecurrentChunks(b, params, gridSize, episodeLen, chunkLen, numChunks)
 	b.Cleanup(func() { mat.SetBLASBackend(true) })
 
-	workers := updateWorkerCount(settings)
-	sweetSpot := maxUpdateBatchSize(settings)
-	b.Logf("updateWorkerCount=%d maxUpdateBatchSize=%d", workers, sweetSpot)
+	workers := UpdateWorkerCount(settings)
+	sweetSpot := MaxUpdateBatchSize(settings)
+	b.Logf("UpdateWorkerCount=%d MaxUpdateBatchSize=%d", workers, sweetSpot)
 
 	cases := []struct {
 		name      string

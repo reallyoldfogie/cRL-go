@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/reallyoldfogie/cRL-go/pkg/actorcritic"
+	"github.com/reallyoldfogie/cRL-go/pkg/ppo"
 	"github.com/reallyoldfogie/cRL-go/pkg/reinforce"
 	"github.com/reallyoldfogie/cRL-go/pkg/rl"
 	"github.com/stretchr/testify/assert"
@@ -34,11 +35,17 @@ func (e *scriptedRewardEnv) Step(ctx context.Context, action rl.Action) (rl.Step
 func (e *scriptedRewardEnv) ObservationSize() int { return 2 }
 func (e *scriptedRewardEnv) ActionSpace() int     { return 2 }
 
-func testHierarchicalParams(rng *rand.Rand, cfg Config, obsSize, actionSpace int) (*actorcritic.Params, map[Subgoal]*actorcritic.Params) {
-	metaParams := actorcritic.NewParams(rng, obsSize, cfg.MetaHiddenSize, cfg.NumSubgoals, 2)
-	subParams := make(map[Subgoal]*actorcritic.Params, cfg.NumSubgoals)
+func testHierarchicalParams(rng *rand.Rand, cfg Config, obsSize, actionSpace int) (*ppo.ActorCriticParams, map[Subgoal]*ppo.ActorCriticParams) {
+	metaParams := &ppo.ActorCriticParams{
+		Policy: actorcritic.NewParams(rng, obsSize, cfg.MetaHiddenSize, cfg.NumSubgoals, 2),
+		Value:  actorcritic.NewParams(rng, obsSize, cfg.MetaHiddenSize, cfg.NumSubgoals, 2),
+	}
+	subParams := make(map[Subgoal]*ppo.ActorCriticParams, cfg.NumSubgoals)
 	for i := range cfg.NumSubgoals {
-		subParams[Subgoal(i)] = actorcritic.NewParams(rng, obsSize+cfg.NumSubgoals, cfg.SubHiddenSize, actionSpace, 2)
+		subParams[Subgoal(i)] = &ppo.ActorCriticParams{
+			Policy: actorcritic.NewParams(rng, obsSize+cfg.NumSubgoals, cfg.SubHiddenSize, actionSpace, 2),
+			Value:  actorcritic.NewParams(rng, obsSize+cfg.NumSubgoals, cfg.SubHiddenSize, actionSpace, 2),
+		}
 	}
 	return metaParams, subParams
 }

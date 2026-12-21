@@ -90,12 +90,14 @@ func TestRunWithDecisionLogOutRecordsHierarchicalExtraFields(t *testing.T) {
 	}
 
 	trainer, err := hierarchical.New(settings, hierarchical.Config{
-		NumSubgoals:      numSubgoals,
-		SubgoalInterval:  subgoalInterval,
-		MetaHiddenSize:   8,
-		SubHiddenSize:    8,
-		MetaLearningRate: 0.01,
-		SubLearningRate:  0.01,
+		NumSubgoals:         numSubgoals,
+		SubgoalInterval:     subgoalInterval,
+		MetaHiddenSize:      8,
+		SubHiddenSize:       8,
+		MetaLearningRate:    0.01,
+		SubLearningRate:     0.01,
+		MetaNumHiddenLayers: 2,
+		SubNumHiddenLayers:  2,
 	}, envFactory, nil)
 	require.NoError(t, err)
 

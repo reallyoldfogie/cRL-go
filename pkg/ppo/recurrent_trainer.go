@@ -62,7 +62,7 @@ type RecurrentTrainer struct {
 	// tr.params via the exact same NewRecurrentTrainingNetwork call as
 	// tr.network itself, so each one's Actor.Parameters() lists the same
 	// underlying weights in the same order as tr.network's own (see
-	// addReplicaGradients) - the only thing that differs between
+	// AddReplicaGradients) - the only thing that differs between
 	// replicas is which Var instances wrap those weights, never the
 	// weights themselves (autograd.Parameter aliases Val, allocates a
 	// fresh Grad - see its own doc comment), so running them
@@ -267,7 +267,7 @@ func newRecurrentTrainer(settings config.Settings, env rl.Environment, initRNG *
 		EntropyCoef: settings.EntropyCoef,
 		ValueCoef:   settings.ValueCoef,
 	}
-	network, err := NewRecurrentTrainingNetwork(params, settings.RecurrentChunkLen, maxUpdateBatchSize(settings), lossCfg)
+	network, err := NewRecurrentTrainingNetwork(params, settings.RecurrentChunkLen, MaxUpdateBatchSize(settings), lossCfg)
 	if err != nil {
 		return nil, fmt.Errorf("ppo: building recurrent training network: %w", err)
 	}
@@ -287,7 +287,7 @@ func newRecurrentTrainer(settings config.Settings, env rl.Environment, initRNG *
 	}, nil
 }
 
-// updateWorkerCount is how many RecurrentTrainingNetwork instances
+// UpdateWorkerCount is how many RecurrentTrainingNetwork instances
 // (tr.network plus tr.updateReplicas) trainOnChunkMinibatch splits a
 // minibatch's chunks across - runtime.NumCPU() minus
 // settings.UpdateReservedCPUs (see that field's own doc comment for why
@@ -300,7 +300,7 @@ func newRecurrentTrainer(settings config.Settings, env rl.Environment, initRNG *
 // before a trainer is ever built, but this floors its own result too,
 // defensively, rather than trusting every caller to have validated
 // first.
-func updateWorkerCount(settings config.Settings) int {
+func UpdateWorkerCount(settings config.Settings) int {
 	n := runtime.NumCPU() - settings.UpdateReservedCPUs
 	if n > settings.MinibatchSize {
 		n = settings.MinibatchSize
@@ -311,31 +311,31 @@ func updateWorkerCount(settings config.Settings) int {
 	return n
 }
 
-// maxUpdateBatchSize is the fixed batch size every RecurrentTrainingNetwork
+// MaxUpdateBatchSize is the fixed batch size every RecurrentTrainingNetwork
 // (tr.network and every one of tr.updateReplicas) is built with: the
 // largest share trainOnChunkMinibatch's near-even split
-// (splitChunksAcross) can ever hand to a single one of updateWorkerCount's
+// (SplitChunksAcross) can ever hand to a single one of UpdateWorkerCount's
 // networks, for any minibatch up to settings.MinibatchSize chunks —
-// ceil(MinibatchSize / updateWorkerCount). Every network is allocated
+// ceil(MinibatchSize / UpdateWorkerCount). Every network is allocated
 // at this one fixed size once, up front, rather than resized per
 // minibatch, so a smaller actual share (the common case whenever
 // MinibatchSize doesn't divide evenly, or a trailing minibatch is
 // shorter than MinibatchSize) is padded out to it instead — see
 // trainNetworkOnChunks.
-func maxUpdateBatchSize(settings config.Settings) int {
-	n := updateWorkerCount(settings)
+func MaxUpdateBatchSize(settings config.Settings) int {
+	n := UpdateWorkerCount(settings)
 	return (settings.MinibatchSize + n - 1) / n
 }
 
 // newUpdateReplicas builds the extra RecurrentTrainingNetwork instances
 // tr.updateReplicas holds - see its own doc comment for why these are
 // safe to run concurrently against the same params as tr.network.
-// Returns an empty (non-nil-safe-to-range) slice when updateWorkerCount
+// Returns an empty (non-nil-safe-to-range) slice when UpdateWorkerCount
 // is 1, so trainOnChunkMinibatch's single-threaded case needs no special
 // casing.
 func newUpdateReplicas(params *actorcritic.RecurrentParams, settings config.Settings, lossCfg LossConfig) ([]*RecurrentTrainingNetwork, error) {
-	extra := updateWorkerCount(settings) - 1
-	batchSize := maxUpdateBatchSize(settings)
+	extra := UpdateWorkerCount(settings) - 1
+	batchSize := MaxUpdateBatchSize(settings)
 	replicas := make([]*RecurrentTrainingNetwork, extra)
 	for i := range extra {
 		replica, err := NewRecurrentTrainingNetwork(params, settings.RecurrentChunkLen, batchSize, lossCfg)
@@ -419,19 +419,19 @@ func (tr *RecurrentTrainer) RunEpoch(ctx context.Context, epoch int) (EpochStats
 		return EpochStats{}, err
 	}
 
-	var chunks []recurrentChunk
+	var chunks []RecurrentChunk
 	var returnSum float32
 	var rawAdvantages []float32
 	for _, rollout := range rollouts {
 		advantages, returns := ComputeGAE(rollout.Rollout, tr.settings.Gamma, tr.settings.GAELambda)
 		rawAdvantages = append(rawAdvantages, advantages...)
-		chunks = append(chunks, chunkRollout(rollout, advantages, returns, tr.settings.RecurrentChunkLen, tr.params.InputSize())...)
+		chunks = append(chunks, ChunkRollout(rollout, advantages, returns, tr.settings.RecurrentChunkLen, tr.params.InputSize())...)
 		if len(returns) > 0 {
 			returnSum += returns[0]
 		}
 	}
 
-	normalizeRecurrentAdvantages(chunks)
+	NormalizeRecurrentAdvantages(chunks)
 
 	// Known before the update phase starts (unlike rollout collection's
 	// own trajectory count - see MinibatchProgress's own doc comment),
@@ -445,7 +445,7 @@ func (tr *RecurrentTrainer) RunEpoch(ctx context.Context, epoch int) (EpochStats
 
 	shuffleRNG := reinforce.WorkerRNG(tr.settings.Seed, epoch, shuffleWorkerIndex)
 	updateCount := 0
-	var diagnostics epochDiagnostics
+	var diagnostics EpochDiagnostics
 	for range tr.settings.PPOEpochs {
 		shuffleRNG.Shuffle(len(chunks), func(i, j int) {
 			chunks[i], chunks[j] = chunks[j], chunks[i]
@@ -455,17 +455,8 @@ func (tr *RecurrentTrainer) RunEpoch(ctx context.Context, epoch int) (EpochStats
 			end := min(start+tr.settings.MinibatchSize, len(chunks))
 
 			tr.params.Lock()
-			diagnosticsForBatch := tr.trainOnChunkMinibatch(chunks[start:end])
+			diagnostics.Add(tr.trainOnChunkMinibatch(chunks[start:end]))
 			tr.params.Unlock()
-			diagnostics.policyLossSum += diagnosticsForBatch.policyLossSum
-			diagnostics.valueLossSum += diagnosticsForBatch.valueLossSum
-			diagnostics.entropySum += diagnosticsForBatch.entropySum
-			diagnostics.steps += diagnosticsForBatch.steps
-			diagnostics.gradientNormSum += diagnosticsForBatch.gradientNormSum
-			diagnostics.appliedNormSum += diagnosticsForBatch.appliedNormSum
-			diagnostics.policyGradNormSum += diagnosticsForBatch.policyGradNormSum
-			diagnostics.valueGradNormSum += diagnosticsForBatch.valueGradNormSum
-			diagnostics.updates += diagnosticsForBatch.updates
 			updateCount++
 			if tr.updateProgress != nil {
 				tr.updateProgress(epoch, updateCount, totalMinibatches)
@@ -473,12 +464,12 @@ func (tr *RecurrentTrainer) RunEpoch(ctx context.Context, epoch int) (EpochStats
 		}
 	}
 
-	policyLoss, valueLoss, entropy, gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm := diagnostics.averages()
-	advantageMean, advantageStd, advantageMin, advantageMax := finishAdvantageStats(rawAdvantages)
+	policyLoss, valueLoss, entropy, gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm := diagnostics.Averages()
+	advantageMean, advantageStd, advantageMin, advantageMax := FinishAdvantageStats(rawAdvantages)
 	return EpochStats{
 		Epoch:               epoch,
 		AverageReturn:       returnSum / float32(len(rollouts)),
-		SampleCount:         recurrentRealStepCount(chunks),
+		SampleCount:         RecurrentRealStepCount(chunks),
 		UpdateCount:         updateCount,
 		PolicyLoss:          policyLoss,
 		ValueLoss:           valueLoss,
@@ -675,7 +666,7 @@ func (tr *RecurrentTrainer) collectRecurrentRolloutsPool(ctx context.Context, ep
 // version replayed the whole minibatch), accumulating gradients from
 // each network's own combined (policy + value + entropy) graph. Once
 // every goroutine finishes, every replica's gradient is summed into
-// tr.network's own (see addReplicaGradients) before applying an
+// tr.network's own (see AddReplicaGradients) before applying an
 // independent Adam step to each branch off that combined gradient, each
 // averaged over the real timestep count and clipped against only its
 // own gradient norm. Because the policy and value branches never share a
@@ -694,19 +685,19 @@ func (tr *RecurrentTrainer) collectRecurrentRolloutsPool(ctx context.Context, ep
 // timesteps), unlike a rollout's episode length, which varies with how
 // quickly the live env happened to finish - there's no slow/fast split
 // to steal work from here, so a static split needs no shared counter.
-func (tr *RecurrentTrainer) trainOnChunkMinibatch(minibatch []recurrentChunk) epochDiagnostics {
+func (tr *RecurrentTrainer) trainOnChunkMinibatch(minibatch []RecurrentChunk) EpochDiagnostics {
 	cfg := LossConfig{ClipEpsilon: tr.settings.ClipEpsilon, EntropyCoef: tr.settings.EntropyCoef, ValueCoef: tr.settings.ValueCoef}
-	realSteps := recurrentRealStepCount(minibatch)
+	realSteps := RecurrentRealStepCount(minibatch)
 	if realSteps == 0 {
-		return epochDiagnostics{}
+		return EpochDiagnostics{}
 	}
 
 	networks := make([]*RecurrentTrainingNetwork, 0, 1+len(tr.updateReplicas))
 	networks = append(networks, tr.network)
 	networks = append(networks, tr.updateReplicas...)
-	shares := splitChunksAcross(minibatch, len(networks))
+	shares := SplitChunksAcross(minibatch, len(networks))
 
-	perWorker := make([]epochDiagnostics, len(networks))
+	perWorker := make([]EpochDiagnostics, len(networks))
 	var wg sync.WaitGroup
 	for i, network := range networks {
 		share := shares[i]
@@ -715,32 +706,29 @@ func (tr *RecurrentTrainer) trainOnChunkMinibatch(minibatch []recurrentChunk) ep
 			continue
 		}
 		wg.Add(1)
-		go func(i int, network *RecurrentTrainingNetwork, share []recurrentChunk) {
+		go func(i int, network *RecurrentTrainingNetwork, share []RecurrentChunk) {
 			defer wg.Done()
 			perWorker[i] = trainNetworkOnChunks(network, share, cfg)
 		}(i, network, share)
 	}
 	wg.Wait()
 
-	var diagnostics epochDiagnostics
+	var diagnostics EpochDiagnostics
 	for _, d := range perWorker {
-		diagnostics.policyLossSum += d.policyLossSum
-		diagnostics.valueLossSum += d.valueLossSum
-		diagnostics.entropySum += d.entropySum
-		diagnostics.steps += d.steps
+		diagnostics.Add(d)
 	}
 
 	replicaParams := make([][]*autograd.Var, len(networks)-1)
 	for i, replica := range networks[1:] {
 		replicaParams[i] = replica.Actor.Parameters()
 	}
-	addReplicaGradients(tr.network.Actor.Parameters(), replicaParams)
+	AddReplicaGradients(tr.network.Actor.Parameters(), replicaParams)
 
 	policyGradientNorm := tr.policyAdam.GradientNorm(realSteps)
 	valueGradientNorm := tr.valueAdam.GradientNorm(realSteps)
 	policyAppliedNorm := tr.policyAdam.AppliedGradientNorm(realSteps)
 	valueAppliedNorm := tr.valueAdam.AppliedGradientNorm(realSteps)
-	diagnostics.observeUpdate(l2Combine(policyGradientNorm, valueGradientNorm), l2Combine(policyAppliedNorm, valueAppliedNorm), policyGradientNorm, valueGradientNorm)
+	diagnostics.ObserveUpdate(L2Combine(policyGradientNorm, valueGradientNorm), L2Combine(policyAppliedNorm, valueAppliedNorm), policyGradientNorm, valueGradientNorm)
 
 	tr.policyAdam.Step(realSteps)
 	tr.valueAdam.Step(realSteps)
@@ -758,15 +746,15 @@ func (tr *RecurrentTrainer) trainOnChunkMinibatch(minibatch []recurrentChunk) ep
 // from the same underlying params) - see RecurrentTrainer.
 // updateReplicas' own doc comment for why.
 //
-// network.BatchSize is sized (see maxUpdateBatchSize) so that share,
-// coming from splitChunksAcross's near-even split, never actually
+// network.BatchSize is sized (see MaxUpdateBatchSize) so that share,
+// coming from SplitChunksAcross's near-even split, never actually
 // exceeds it — the loop below only exists to stay correct (processing
 // share in BatchSize-sized pieces rather than silently dropping
 // anything past the first BatchSize chunks) if that invariant is ever
 // violated by a future change, not because it's expected to run more
 // than once in practice.
-func trainNetworkOnChunks(network *RecurrentTrainingNetwork, share []recurrentChunk, cfg LossConfig) epochDiagnostics {
-	var diagnostics epochDiagnostics
+func trainNetworkOnChunks(network *RecurrentTrainingNetwork, share []RecurrentChunk, cfg LossConfig) EpochDiagnostics {
+	var diagnostics EpochDiagnostics
 	network.Actor.ZeroGrad()
 
 	for start := 0; start < len(share); start += network.BatchSize {
@@ -784,7 +772,7 @@ func trainNetworkOnChunks(network *RecurrentTrainingNetwork, share []recurrentCh
 // have at most that many entries) together in exactly one
 // Forward/Backward call: each chunk occupies its own batch column
 // (real chunks first, then any remaining columns padded out with a
-// fully-masked, zero-contribution chunk — see paddingChunk and
+// fully-masked, zero-contribution chunk — see PaddingChunk and
 // StepMask's own doc comment for why a padding column's otherwise-
 // arbitrary forward values can never affect the real columns' gradient:
 // every op from AddBias/MulBroadcastCols down to plain elementwise Add/
@@ -792,14 +780,14 @@ func trainNetworkOnChunks(network *RecurrentTrainingNetwork, share []recurrentCh
 // gradient depend only on that column's own inputs, never on what
 // value — zero, garbage, or otherwise — happens to sit in a different
 // column).
-func trainBatch(network *RecurrentTrainingNetwork, batch []recurrentChunk, cfg LossConfig) epochDiagnostics {
-	var diagnostics epochDiagnostics
+func trainBatch(network *RecurrentTrainingNetwork, batch []RecurrentChunk, cfg LossConfig) EpochDiagnostics {
+	var diagnostics EpochDiagnostics
 
 	for col, chunk := range batch {
 		network.SetSplitChunkColumn(col, chunk.Steps, chunk.PolicyHPrevStart, chunk.PolicyCPrevStart, chunk.ValueHPrevStart, chunk.ValueCPrevStart)
 	}
 	if len(batch) < network.BatchSize {
-		pad := paddingChunk(network)
+		pad := PaddingChunk(network)
 		for col := len(batch); col < network.BatchSize; col++ {
 			network.SetSplitChunkColumn(col, pad.Steps, pad.PolicyHPrevStart, pad.PolicyCPrevStart, pad.ValueHPrevStart, pad.ValueCPrevStart)
 		}
@@ -816,7 +804,7 @@ func trainBatch(network *RecurrentTrainingNetwork, batch []recurrentChunk, cfg L
 			}
 			network.Actor.PolicyOutput[t].Val.Column(col, policyColumn)
 			value := network.Actor.ValueOutput[t].Val.Data[col]
-			diagnostics.observeStep(policyColumn, value, step.OldLogProb, step.Advantage, step.Return, step.Action, cfg)
+			diagnostics.ObserveStep(policyColumn, value, step.OldLogProb, step.Advantage, step.Return, step.Action, cfg)
 		}
 	}
 
@@ -824,7 +812,7 @@ func trainBatch(network *RecurrentTrainingNetwork, batch []recurrentChunk, cfg L
 	return diagnostics
 }
 
-// paddingChunk returns a chunkLen-long, entirely-padding (Real: false
+// PaddingChunk returns a chunkLen-long, entirely-padding (Real: false
 // everywhere) chunk sized for network, used by trainBatch to fill out
 // any batch columns beyond the chunks actually available this call.
 // Its starting hidden/cell state is zero (an arbitrary but always-
@@ -832,28 +820,28 @@ func trainBatch(network *RecurrentTrainingNetwork, batch []recurrentChunk, cfg L
 // StepMask zeroes this column's entire contribution regardless of what
 // values its forward pass happens to produce; see trainBatch's own doc
 // comment).
-func paddingChunk(network *RecurrentTrainingNetwork) recurrentChunk {
+func PaddingChunk(network *RecurrentTrainingNetwork) RecurrentChunk {
 	inputSize := network.Actor.Input[0].Val.Rows
 	hiddenSize := network.Actor.PolicyHPrevIn.Val.Rows
 
-	steps := make([]recurrentTrainingStep, network.ChunkLen)
+	steps := make([]RecurrentTrainingStep, network.ChunkLen)
 	for i := range steps {
-		steps[i] = recurrentTrainingStep{Observation: rl.Observation{Values: make([]float32, inputSize)}, Real: false}
+		steps[i] = RecurrentTrainingStep{Observation: rl.Observation{Values: make([]float32, inputSize)}, Real: false}
 	}
 
 	zeroState := make([]float32, hiddenSize)
-	return recurrentChunk{
+	return RecurrentChunk{
 		Steps:            steps,
 		PolicyHPrevStart: zeroState, PolicyCPrevStart: zeroState,
 		ValueHPrevStart: zeroState, ValueCPrevStart: zeroState,
 	}
 }
 
-// splitChunksAcross divides chunks into n near-even, contiguous shares
+// SplitChunksAcross divides chunks into n near-even, contiguous shares
 // (the first len(chunks)%n shares get one extra chunk), for n >= 1.
 // Always returns exactly n slices, some possibly empty if n > len(chunks).
-func splitChunksAcross(chunks []recurrentChunk, n int) [][]recurrentChunk {
-	shares := make([][]recurrentChunk, n)
+func SplitChunksAcross(chunks []RecurrentChunk, n int) [][]RecurrentChunk {
+	shares := make([][]RecurrentChunk, n)
 	base := len(chunks) / n
 	extra := len(chunks) % n
 	start := 0
@@ -868,7 +856,7 @@ func splitChunksAcross(chunks []recurrentChunk, n int) [][]recurrentChunk {
 	return shares
 }
 
-// addReplicaGradients sums each entry of every slice in replicaParams
+// AddReplicaGradients sums each entry of every slice in replicaParams
 // into the correspondingly-indexed entry of primary's own Grad, in the
 // fixed order Parameters() always returns its Vars in (see
 // RecurrentChunkTrainingNetwork.Parameters' own doc comment) - safe
@@ -877,7 +865,7 @@ func splitChunksAcross(chunks []recurrentChunk, n int) [][]recurrentChunk {
 // (see RecurrentTrainer.updateReplicas), so every list describes the
 // same underlying weights in the same order, just via independent
 // Var/Grad wrappers (autograd.Parameter's own doc comment).
-func addReplicaGradients(primary []*autograd.Var, replicaParams [][]*autograd.Var) {
+func AddReplicaGradients(primary []*autograd.Var, replicaParams [][]*autograd.Var) {
 	for _, params := range replicaParams {
 		for i, p := range primary {
 			_ = p.Grad.Add(p.Grad, params[i].Grad)
@@ -885,16 +873,16 @@ func addReplicaGradients(primary []*autograd.Var, replicaParams [][]*autograd.Va
 	}
 }
 
-// l2Combine returns the L2 norm of the concatenation of two
+// L2Combine returns the L2 norm of the concatenation of two
 // independently-measured gradient norms (sqrt(a² + b²)) — exact, not an
 // approximation, because the policy and value branches' parameters are
 // disjoint, so this equals what a single optimizer spanning both
 // branches together would have reported for the whole network's norm.
-func l2Combine(a, b float32) float32 {
+func L2Combine(a, b float32) float32 {
 	return float32(math.Sqrt(float64(a)*float64(a) + float64(b)*float64(b)))
 }
 
-func recurrentRealStepCount(chunks []recurrentChunk) int {
+func RecurrentRealStepCount(chunks []RecurrentChunk) int {
 	count := 0
 	for _, chunk := range chunks {
 		for _, step := range chunk.Steps {
@@ -906,37 +894,37 @@ func recurrentRealStepCount(chunks []recurrentChunk) int {
 	return count
 }
 
-// recurrentChunk is one contiguous, fixed-length (ChunkLen) window of
+// RecurrentChunk is one contiguous, fixed-length (ChunkLen) window of
 // one rollout's steps, self-contained with its own starting hidden/cell
-// state — see chunkRollout.
-type recurrentChunk struct {
-	Steps                              []recurrentTrainingStep
+// state — see ChunkRollout.
+type RecurrentChunk struct {
+	Steps                              []RecurrentTrainingStep
 	HPrevStart, CPrevStart             []float32
 	PolicyHPrevStart, PolicyCPrevStart []float32
 	ValueHPrevStart, ValueCPrevStart   []float32
 }
 
-// chunkRollout slices rollout's transitions into contiguous,
+// ChunkRollout slices rollout's transitions into contiguous,
 // fixed-length (chunkLen) windows, each carrying its own starting
 // (HPrevs[windowStart], CPrevs[windowStart]) — the recorded state that
 // was fed into the chunk's first real step at rollout time. A trailing
 // short window (the episode's length isn't a multiple of chunkLen) is
 // padded with Real=false entries rather than dropped or built as a
-// variable-length graph — see recurrentTrainingStep's own doc comment.
+// variable-length graph — see RecurrentTrainingStep's own doc comment.
 // inputSize sizes a padded entry's placeholder Observation.
-func chunkRollout(rollout *RecurrentRollout, advantages, returns []float32, chunkLen, inputSize int) []recurrentChunk {
+func ChunkRollout(rollout *RecurrentRollout, advantages, returns []float32, chunkLen, inputSize int) []RecurrentChunk {
 	stepCount := len(rollout.Episode.Transitions)
 
-	var chunks []recurrentChunk
+	var chunks []RecurrentChunk
 	for start := 0; start < stepCount; start += chunkLen {
 		end := min(start+chunkLen, stepCount)
 
-		steps := make([]recurrentTrainingStep, chunkLen)
+		steps := make([]RecurrentTrainingStep, chunkLen)
 		for i := range chunkLen {
 			idx := start + i
 			if idx < end {
 				transition := rollout.Episode.Transitions[idx]
-				steps[i] = recurrentTrainingStep{
+				steps[i] = RecurrentTrainingStep{
 					Observation: transition.Observation,
 					Action:      transition.Action,
 					Mask:        transition.Mask,
@@ -946,7 +934,7 @@ func chunkRollout(rollout *RecurrentRollout, advantages, returns []float32, chun
 					Real:        true,
 				}
 			} else {
-				steps[i] = recurrentTrainingStep{
+				steps[i] = RecurrentTrainingStep{
 					Observation: rl.Observation{Values: make([]float32, inputSize)},
 					Real:        false,
 				}
@@ -957,7 +945,7 @@ func chunkRollout(rollout *RecurrentRollout, advantages, returns []float32, chun
 		if len(rollout.ValueHPrevs) == len(rollout.HPrevs) {
 			valueHStart, valueCStart = rollout.ValueHPrevs[start], rollout.ValueCPrevs[start]
 		}
-		chunks = append(chunks, recurrentChunk{
+		chunks = append(chunks, RecurrentChunk{
 			Steps:            steps,
 			HPrevStart:       rollout.HPrevs[start],
 			CPrevStart:       rollout.CPrevs[start],
@@ -968,13 +956,13 @@ func chunkRollout(rollout *RecurrentRollout, advantages, returns []float32, chun
 	return chunks
 }
 
-// normalizeRecurrentAdvantages rescales every real step's Advantage
+// NormalizeRecurrentAdvantages rescales every real step's Advantage
 // in place to batch-wide (across every real step of every chunk) mean
 // 0, standard deviation 1 — mirroring normalizeAdvantages (trainer.go),
 // excluding padded steps (Real=false) from the statistics, since their
 // Advantage is always 0 regardless and including them would skew the
 // mean/std toward 0 for no real reason.
-func normalizeRecurrentAdvantages(chunks []recurrentChunk) {
+func NormalizeRecurrentAdvantages(chunks []RecurrentChunk) {
 	const advantageEpsilon = 1e-8
 
 	var sum, sumSquares float32

@@ -125,13 +125,13 @@ func NewRecurrentTrainingNetwork(actorParams *actorcritic.RecurrentParams, chunk
 	}, nil
 }
 
-// recurrentTrainingStep is one chunk position's flattened (observation,
+// RecurrentTrainingStep is one chunk position's flattened (observation,
 // action, ...) tuple, mirroring trainingStep (trainer.go) but with an
 // extra Real flag: a short final chunk (an episode length not a
 // multiple of ChunkLen) is padded out to ChunkLen with Real=false
 // entries rather than built as a variable-length graph — see
 // RecurrentTrainer's own chunking logic for how these get constructed.
-type recurrentTrainingStep struct {
+type RecurrentTrainingStep struct {
 	Observation rl.Observation
 	Action      rl.Action
 	Mask        []bool
@@ -151,7 +151,7 @@ type recurrentTrainingStep struct {
 // fewer than BatchSize real chunks are available) must be set every
 // time; see RecurrentTrainer.trainNetworkOnChunks, which always does
 // both (real chunks, then padding) before each Forward call.
-func (n *RecurrentTrainingNetwork) SetChunkColumn(batchIndex int, steps []recurrentTrainingStep, hPrevStart, cPrevStart []float32) {
+func (n *RecurrentTrainingNetwork) SetChunkColumn(batchIndex int, steps []RecurrentTrainingStep, hPrevStart, cPrevStart []float32) {
 	n.Actor.SetChunkState(batchIndex, hPrevStart, cPrevStart)
 	n.setChunkColumnData(batchIndex, steps)
 }
@@ -159,12 +159,12 @@ func (n *RecurrentTrainingNetwork) SetChunkColumn(batchIndex int, steps []recurr
 // SetSplitChunkColumn is SetChunkColumn for a chunk whose policy and
 // value branches started from independently-recorded recurrent state
 // (see RecurrentRollout.ValueHPrevs/ValueCPrevs).
-func (n *RecurrentTrainingNetwork) SetSplitChunkColumn(batchIndex int, steps []recurrentTrainingStep, policyH, policyC, valueH, valueC []float32) {
+func (n *RecurrentTrainingNetwork) SetSplitChunkColumn(batchIndex int, steps []RecurrentTrainingStep, policyH, policyC, valueH, valueC []float32) {
 	n.Actor.SetSplitChunkState(batchIndex, policyH, policyC, valueH, valueC)
 	n.setChunkColumnData(batchIndex, steps)
 }
 
-func (n *RecurrentTrainingNetwork) setChunkColumnData(batchIndex int, steps []recurrentTrainingStep) {
+func (n *RecurrentTrainingNetwork) setChunkColumnData(batchIndex int, steps []RecurrentTrainingStep) {
 	for t, step := range steps {
 		n.Actor.Input[t].Val.SetColumn(batchIndex, step.Observation.Values)
 		n.Actor.SetActionMask(t, batchIndex, step.Mask)

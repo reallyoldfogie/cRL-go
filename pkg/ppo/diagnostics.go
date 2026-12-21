@@ -7,11 +7,11 @@ import (
 	"github.com/reallyoldfogie/cRL-go/pkg/rl"
 )
 
-// epochDiagnostics contains objective and optimizer signals accumulated while
+// EpochDiagnostics contains objective and optimizer signals accumulated while
 // replaying one PPO epoch. The loss components are reported per real timestep;
 // gradient norms are reported per Adam update after its sample-count
 // averaging, before and after configured clipping.
-type epochDiagnostics struct {
+type EpochDiagnostics struct {
 	policyLossSum     float64
 	valueLossSum      float64
 	entropySum        float64
@@ -23,7 +23,7 @@ type epochDiagnostics struct {
 	updates           int
 }
 
-func (d *epochDiagnostics) observeStep(policy []float32, value, oldLogProb, advantage, returnTarget float32, action rl.Action, cfg LossConfig) {
+func (d *EpochDiagnostics) ObserveStep(policy []float32, value, oldLogProb, advantage, returnTarget float32, action rl.Action, cfg LossConfig) {
 	if int(action) < 0 || int(action) >= len(policy) {
 		return
 	}
@@ -60,7 +60,7 @@ func (d *epochDiagnostics) observeStep(policy []float32, value, oldLogProb, adva
 	d.steps++
 }
 
-func (d *epochDiagnostics) observeUpdate(gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm float32) {
+func (d *EpochDiagnostics) ObserveUpdate(gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm float32) {
 	d.gradientNormSum += float64(gradientNorm)
 	d.appliedNormSum += float64(appliedNorm)
 	d.policyGradNormSum += float64(policyGradientNorm)
@@ -68,7 +68,24 @@ func (d *epochDiagnostics) observeUpdate(gradientNorm, appliedNorm, policyGradie
 	d.updates++
 }
 
-func (d epochDiagnostics) averages() (policyLoss, valueLoss, entropy, gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm float32) {
+// Add merges other's accumulated sums into d, for a caller that observed
+// steps/updates into several independent EpochDiagnostics values (e.g.
+// one per goroutine, to avoid a data race on a single shared instance —
+// see pkg/hierarchical.trainOnChunkMinibatch) and now needs them combined
+// into one total.
+func (d *EpochDiagnostics) Add(other EpochDiagnostics) {
+	d.policyLossSum += other.policyLossSum
+	d.valueLossSum += other.valueLossSum
+	d.entropySum += other.entropySum
+	d.steps += other.steps
+	d.gradientNormSum += other.gradientNormSum
+	d.appliedNormSum += other.appliedNormSum
+	d.policyGradNormSum += other.policyGradNormSum
+	d.valueGradNormSum += other.valueGradNormSum
+	d.updates += other.updates
+}
+
+func (d EpochDiagnostics) Averages() (policyLoss, valueLoss, entropy, gradientNorm, appliedNorm, policyGradientNorm, valueGradientNorm float32) {
 	if d.steps > 0 {
 		policyLoss = float32(d.policyLossSum / float64(d.steps))
 		valueLoss = float32(d.valueLossSum / float64(d.steps))
@@ -83,7 +100,7 @@ func (d epochDiagnostics) averages() (policyLoss, valueLoss, entropy, gradientNo
 	return
 }
 
-func objectiveGradientNorm(parameters []*autograd.Var, sampleCount int) float32 {
+func ObjectiveGradientNorm(parameters []*autograd.Var, sampleCount int) float32 {
 	if sampleCount <= 0 {
 		return 0
 	}
@@ -98,7 +115,7 @@ func objectiveGradientNorm(parameters []*autograd.Var, sampleCount int) float32 
 	return float32(math.Sqrt(sumSquares))
 }
 
-func finishAdvantageStats(values []float32) (mean, std, min, max float32) {
+func FinishAdvantageStats(values []float32) (mean, std, min, max float32) {
 	if len(values) == 0 {
 		return
 	}

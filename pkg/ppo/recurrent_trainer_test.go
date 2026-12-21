@@ -96,7 +96,7 @@ func TestNewRecurrentUsesProvidedInitialParams(t *testing.T) {
 	assert.Same(t, initialParams, trainer.Params())
 }
 
-// TestUpdateWorkerCountRespectsReservedCPUs confirms updateWorkerCount
+// TestUpdateWorkerCountRespectsReservedCPUs confirms UpdateWorkerCount
 // actually reads settings.UpdateReservedCPUs rather than a fixed amount
 // (found live, 2026-11-23: a 6-core host sharing the box with a live
 // Minecraft server, Grafana, Prometheus and Docker needed this
@@ -106,10 +106,10 @@ func TestUpdateWorkerCountRespectsReservedCPUs(t *testing.T) {
 	settings.MinibatchSize = 1000 // large enough to never be the binding cap in this test
 
 	settings.UpdateReservedCPUs = 1
-	assert.Equal(t, max(1, runtime.NumCPU()-1), updateWorkerCount(settings))
+	assert.Equal(t, max(1, runtime.NumCPU()-1), UpdateWorkerCount(settings))
 
 	settings.UpdateReservedCPUs = 2
-	assert.Equal(t, max(1, runtime.NumCPU()-2), updateWorkerCount(settings))
+	assert.Equal(t, max(1, runtime.NumCPU()-2), UpdateWorkerCount(settings))
 }
 
 // TestUpdateWorkerCountFloorsAtOneWhenReservedCPUsExceedsNumCPU confirms
@@ -121,7 +121,7 @@ func TestUpdateWorkerCountFloorsAtOneWhenReservedCPUsExceedsNumCPU(t *testing.T)
 	settings := smallRecurrentTestSettings()
 	settings.MinibatchSize = 1000
 	settings.UpdateReservedCPUs = runtime.NumCPU() + 10
-	assert.Equal(t, 1, updateWorkerCount(settings))
+	assert.Equal(t, 1, UpdateWorkerCount(settings))
 }
 
 // TestUpdateWorkerCountCapsAtMinibatchSize confirms the pre-existing
@@ -131,7 +131,7 @@ func TestUpdateWorkerCountCapsAtMinibatchSize(t *testing.T) {
 	settings := smallRecurrentTestSettings()
 	settings.UpdateReservedCPUs = 1
 	settings.MinibatchSize = 1
-	assert.Equal(t, 1, updateWorkerCount(settings))
+	assert.Equal(t, 1, UpdateWorkerCount(settings))
 }
 
 // TestRecurrentChunkReplayMatchesCollectionOutputs proves the end-to-end
@@ -149,7 +149,7 @@ func TestRecurrentChunkReplayMatchesCollectionOutputs(t *testing.T) {
 
 	advantages := make([]float32, len(rollout.Episode.Transitions))
 	returns := make([]float32, len(rollout.Episode.Transitions))
-	chunks := chunkRollout(rollout, advantages, returns, 3, params.InputSize())
+	chunks := ChunkRollout(rollout, advantages, returns, 3, params.InputSize())
 	network, err := NewRecurrentTrainingNetwork(params, 3, 1, LossConfig{ClipEpsilon: 0.2, EntropyCoef: 0.01, ValueCoef: 0.5})
 	require.NoError(t, err)
 
@@ -192,12 +192,12 @@ func TestTrainOnChunkMinibatchParallelMatchesSingleThreaded(t *testing.T) {
 		return actorcritic.NewRecurrentParams(rng, snakeenv.StateVectorSize(settings.GridSize), settings.HiddenSize, snakeenv.NumActions, 2)
 	}
 
-	var chunks []recurrentChunk
+	var chunks []RecurrentChunk
 	for i := range 8 {
 		rollout, err := collectRecurrentTrajectory(context.Background(), seedParams(), snakeEnvFactory(settings.GridSize), 30, rand.New(rand.NewPCG(uint64(31+i), uint64(47+i))))
 		require.NoError(t, err)
 		advantages, returns := ComputeGAE(rollout.Rollout, settings.Gamma, settings.GAELambda)
-		chunks = append(chunks, chunkRollout(rollout, advantages, returns, settings.RecurrentChunkLen, seedParams().InputSize())...)
+		chunks = append(chunks, ChunkRollout(rollout, advantages, returns, settings.RecurrentChunkLen, seedParams().InputSize())...)
 	}
 	require.Greater(t, len(chunks), 1, "need more than one chunk to actually exercise more than one worker")
 
@@ -251,12 +251,12 @@ func TestBatchedChunkTrainingMatchesSequentialOneChunkAtATime(t *testing.T) {
 	rng := rand.New(rand.NewPCG(53, 59))
 	params := actorcritic.NewRecurrentParams(rng, snakeenv.StateVectorSize(settings.GridSize), settings.HiddenSize, snakeenv.NumActions, 2)
 
-	var chunks []recurrentChunk
+	var chunks []RecurrentChunk
 	for i := range 5 {
 		rollout, err := collectRecurrentTrajectory(context.Background(), params, snakeEnvFactory(settings.GridSize), 10, rand.New(rand.NewPCG(uint64(61+i), uint64(67+i))))
 		require.NoError(t, err)
 		advantages, returns := ComputeGAE(rollout.Rollout, settings.Gamma, settings.GAELambda)
-		chunks = append(chunks, chunkRollout(rollout, advantages, returns, settings.RecurrentChunkLen, params.InputSize())...)
+		chunks = append(chunks, ChunkRollout(rollout, advantages, returns, settings.RecurrentChunkLen, params.InputSize())...)
 	}
 	require.Greater(t, len(chunks), 1, "need more than one chunk for this comparison to mean anything")
 
@@ -327,7 +327,7 @@ func TestMaskedRecurrentReplayRatioMatchesCollection(t *testing.T) {
 
 	trainingNet, err := NewRecurrentTrainingNetwork(params, 1, 1, LossConfig{ClipEpsilon: 0.2, EntropyCoef: 0.01, ValueCoef: 0.5})
 	require.NoError(t, err)
-	trainingNet.SetChunkColumn(0, []recurrentTrainingStep{{
+	trainingNet.SetChunkColumn(0, []RecurrentTrainingStep{{
 		Observation: observation,
 		Action:      action,
 		Mask:        mask,
@@ -348,16 +348,16 @@ func TestRecurrentRealStepCountExcludesPadding(t *testing.T) {
 		HPrevs:  make([][]float32, 5),
 		CPrevs:  make([][]float32, 5),
 	}
-	chunks := chunkRollout(rollout, make([]float32, 5), make([]float32, 5), 3, 4)
+	chunks := ChunkRollout(rollout, make([]float32, 5), make([]float32, 5), 3, 4)
 	assert.Len(t, chunks, 2)
-	assert.Equal(t, 5, recurrentRealStepCount(chunks))
+	assert.Equal(t, 5, RecurrentRealStepCount(chunks))
 }
 
 // TestChunkRolloutPadsAShortFinalChunkWithZeroedZeroAdvantageSteps
 // confirms a rollout whose length isn't a multiple of chunkLen pads its
 // last chunk out, rather than dropping it or producing a short slice,
 // and that every padded entry carries Advantage 0 (so
-// normalizeRecurrentAdvantages, and the network's own StepMask, both
+// NormalizeRecurrentAdvantages, and the network's own StepMask, both
 // have something well-defined to work with).
 func TestChunkRolloutPadsAShortFinalChunkWithZeroedAdvantageSteps(t *testing.T) {
 	rollout := &RecurrentRollout{
@@ -372,7 +372,7 @@ func TestChunkRolloutPadsAShortFinalChunkWithZeroedAdvantageSteps(t *testing.T) 
 	advantages := []float32{0.1, 0.2, 0.3, 0.4, 0.5}
 	returns := []float32{1, 2, 3, 4, 5}
 
-	chunks := chunkRollout(rollout, advantages, returns, 3, 4)
+	chunks := ChunkRollout(rollout, advantages, returns, 3, 4)
 	require.Len(t, chunks, 2, "5 steps at chunkLen=3 must produce 2 chunks (3 + 2 padded to 3)")
 
 	require.Len(t, chunks[0].Steps, 3)
