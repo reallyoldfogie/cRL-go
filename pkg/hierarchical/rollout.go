@@ -16,6 +16,23 @@ import (
 // logProbEpsilon mirrors pkg/ppo's identically-named constant.
 const logProbEpsilon float32 = 1e-8
 
+// notifyActiveSubgoal calls env's rl.SubgoalAware hook (if implemented)
+// with the newly-selected subgoal - shared by both the non-recurrent and
+// recurrent rollout-collection loops, at every point either one assigns
+// a fresh activeSubgoal. A no-op, returning nil, for any env that
+// doesn't implement rl.SubgoalAware - see that interface's own doc
+// comment for why most environments don't need to.
+func notifyActiveSubgoal(env rl.Environment, subgoal Subgoal) error {
+	aware, ok := env.(rl.SubgoalAware)
+	if !ok {
+		return nil
+	}
+	if err := aware.SetActiveSubgoal(int(subgoal)); err != nil {
+		return fmt.Errorf("hierarchical: notifying environment of active subgoal %d: %w", subgoal, err)
+	}
+	return nil
+}
+
 // HierarchicalRollout is one episode's worth of collected experience,
 // split into the meta-controller's stream (one transition per
 // subgoal-decision interval) and, per subgoal, one *ppo.Rollout per
@@ -50,22 +67,29 @@ type HierarchicalRollout struct {
 // ppo.TrainingNetwork's own doc comment) — and samples a category from
 // the policy head's output. Whether that category represents a Subgoal
 // (the meta-controller) or a primitive rl.Action (a sub-policy) is
-// entirely up to the caller, since both are scored identically. Returns
-// the sampled index, its log-probability, the value head's estimate at
-// obs, and the full distribution it was sampled from (an independent
-// copy, safe to keep past the next Graph.Forward() call on either
-// network).
-func selectFromNetworks(policyNet, valueNet *actorcritic.InferenceNetwork, obs rl.Observation, rng *rand.Rand) (index int, logProb, value float32, probabilities []float32, err error) {
+// entirely up to the caller, since both are scored identically. mask,
+// when non-nil, excludes disallowed actions the same way
+// pkg/ppo/rollout.go's collectTrajectoryFromEnv does — the meta-
+// controller has no "illegal subgoal" concept, so callers choosing a
+// Subgoal (selectSubgoal) always pass nil here; only a sub-policy's
+// primitive-action choice is ever masked (see
+// collectHierarchicalTrajectoryFromEnv). Returns the sampled index, its
+// log-probability (from the same, possibly-renormalized distribution
+// actually sampled from — see maskedActionLogProb), the value head's
+// estimate at obs, and the full *unmasked* distribution it was sampled
+// from (an independent copy, safe to keep past the next Graph.Forward()
+// call on either network).
+func selectFromNetworks(policyNet, valueNet *actorcritic.InferenceNetwork, obs rl.Observation, mask []bool, rng *rand.Rand) (index int, logProb, value float32, probabilities []float32, err error) {
 	copy(policyNet.Input.Val.Data, obs.Values)
 	copy(valueNet.Input.Val.Data, obs.Values)
 	policyNet.Graph.Forward()
 	valueNet.Graph.Forward()
 
-	action, probabilities, _, err := reinforce.SampleMaskedActionWithProbabilities(policyNet.PolicyOutput.Val, nil, rng)
+	action, probabilities, _, err := reinforce.SampleMaskedActionWithProbabilities(policyNet.PolicyOutput.Val, mask, rng)
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	return int(action), actionLogProb(policyNet.PolicyOutput.Val, action), valueNet.ValueOutput.Val.Data[0], probabilities, nil
+	return int(action), maskedActionLogProb(policyNet.PolicyOutput.Val, mask, action), valueNet.ValueOutput.Val.Data[0], probabilities, nil
 }
 
 // actionLogProb mirrors pkg/ppo's identically-named, unexported
@@ -80,12 +104,53 @@ func actionLogProb(probs *mat.Matrix, action rl.Action) float32 {
 	return float32(math.Log(float64(probability)))
 }
 
+// maskedActionLogProb mirrors pkg/ppo/rollout.go's identically-named,
+// unexported function exactly (duplicated here for the same reason
+// actionLogProb above is): the log-probability from the same
+// distribution SampleMaskedAction/SampleMaskedActionWithProbabilities
+// samples from — illegal actions removed, legal probabilities
+// renormalized. Recording the unnormalized network output here would
+// make every masked replay ratio systematically wrong once trainOnMinibatch
+// recomputes it during a PPO update.
+func maskedActionLogProb(probs *mat.Matrix, mask []bool, action rl.Action) float32 {
+	if len(mask) == 0 {
+		return actionLogProb(probs, action)
+	}
+	if int(action) < 0 || int(action) >= len(probs.Data) || int(action) >= len(mask) || !mask[action] {
+		return actionLogProb(probs, action)
+	}
+
+	var allowedSum float32
+	allowedCount := 0
+	allAllowed := true
+	for i, allowed := range mask {
+		if allowed {
+			if i < len(probs.Data) {
+				allowedSum += probs.Data[i]
+			}
+			allowedCount++
+		} else {
+			allAllowed = false
+		}
+	}
+	if allAllowed || allowedCount == 0 || allowedSum <= 0 {
+		return actionLogProb(probs, action)
+	}
+
+	probability := probs.Data[action] / allowedSum
+	if probability < logProbEpsilon {
+		probability = logProbEpsilon
+	}
+	return float32(math.Log(float64(probability)))
+}
+
 // selectSubgoal runs one forward pass over obs through the
 // meta-controller's policy and value networks and samples a Subgoal,
 // additionally returning the full subgoal-probability distribution it
-// was sampled from (see HierarchicalRollout.MetaProbabilities).
+// was sampled from (see HierarchicalRollout.MetaProbabilities). Never
+// masked — see selectFromNetworks' own doc comment.
 func selectSubgoal(policyNet, valueNet *actorcritic.InferenceNetwork, obs rl.Observation, rng *rand.Rand) (subgoal Subgoal, logProb, value float32, probabilities []float32, err error) {
-	index, logProb, value, probabilities, err := selectFromNetworks(policyNet, valueNet, obs, rng)
+	index, logProb, value, probabilities, err := selectFromNetworks(policyNet, valueNet, obs, nil, rng)
 	if err != nil {
 		return 0, 0, 0, nil, fmt.Errorf("hierarchical: selecting subgoal: %w", err)
 	}
@@ -176,6 +241,9 @@ func collectHierarchicalTrajectoryFromEnv(
 	if err != nil {
 		return nil, err
 	}
+	if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
+		return nil, err
+	}
 	intervalObservation := observation
 	segmentEpisode := &rl.Episode{}
 	var segmentLogProbs, segmentValues []float32
@@ -202,7 +270,13 @@ func collectHierarchicalTrajectoryFromEnv(
 
 	for range episodeLen {
 		augmented := augmentObservation(observation, activeSubgoal, cfg.NumSubgoals)
-		actionIndex, subLogProb, subValue, _, err := selectFromNetworks(subPolicyNets[activeSubgoal], subValueNets[activeSubgoal], augmented, rng)
+
+		var mask []bool
+		if masker, ok := env.(rl.ActionMasker); ok {
+			mask = masker.ActionMask()
+		}
+
+		actionIndex, subLogProb, subValue, _, err := selectFromNetworks(subPolicyNets[activeSubgoal], subValueNets[activeSubgoal], augmented, mask, rng)
 		if err != nil {
 			return nil, fmt.Errorf("hierarchical: selecting action: %w", err)
 		}
@@ -218,6 +292,7 @@ func collectHierarchicalTrajectoryFromEnv(
 			Action:      action,
 			Reward:      result.Reward,
 			Done:        result.Done,
+			Mask:        mask,
 		})
 		segmentLogProbs = append(segmentLogProbs, subLogProb)
 		segmentValues = append(segmentValues, subValue)
@@ -238,6 +313,9 @@ func collectHierarchicalTrajectoryFromEnv(
 			intervalObservation = observation
 			activeSubgoal, metaLogProb, metaValue, metaProbability, err = selectSubgoal(metaPolicyNet, metaValueNet, intervalObservation, rng)
 			if err != nil {
+				return nil, err
+			}
+			if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
 				return nil, err
 			}
 			segmentEpisode = &rl.Episode{}

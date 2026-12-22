@@ -91,8 +91,8 @@ func (a *RecurrentActor) Reset() {
 
 // Act behaves like ActWithInfo, returning only the sampled rl.Action
 // that should be applied to the environment, mirroring Actor.Act.
-func (a *RecurrentActor) Act(obs rl.Observation, rng *rand.Rand) (rl.Action, error) {
-	decision, err := a.ActWithInfo(obs, rng)
+func (a *RecurrentActor) Act(obs rl.Observation, mask []bool, rng *rand.Rand) (rl.Action, error) {
+	decision, err := a.ActWithInfo(obs, mask, rng)
 	if err != nil {
 		return 0, err
 	}
@@ -100,9 +100,11 @@ func (a *RecurrentActor) Act(obs rl.Observation, rng *rand.Rand) (rl.Action, err
 }
 
 // ActWithInfo mirrors Actor.ActWithInfo's own doc comment exactly — same
-// decision process, same Decision shape — but against each wrapped
+// decision process, same Decision shape, same mask treatment (applied
+// only to the sub-policy's primitive-action choice, never the
+// meta-controller's subgoal choice) — but against each wrapped
 // actorcritic.RecurrentActor instead of a stateless actorcritic.Actor.
-func (a *RecurrentActor) ActWithInfo(obs rl.Observation, rng *rand.Rand) (Decision, error) {
+func (a *RecurrentActor) ActWithInfo(obs rl.Observation, mask []bool, rng *rand.Rand) (Decision, error) {
 	var metaDecision rl.Decision
 	metaDecisionMade := false
 
@@ -121,7 +123,7 @@ func (a *RecurrentActor) ActWithInfo(obs rl.Observation, rng *rand.Rand) (Decisi
 		return Decision{}, fmt.Errorf("hierarchical: no sub-policy actor for subgoal %d", a.activeSubgoal)
 	}
 
-	subDecision, err := subActor.ActWithInfo(augmentObservation(obs, a.activeSubgoal, a.numSubgoals), nil, rng)
+	subDecision, err := subActor.ActWithInfo(augmentObservation(obs, a.activeSubgoal, a.numSubgoals), mask, rng)
 	if err != nil {
 		return Decision{}, err
 	}

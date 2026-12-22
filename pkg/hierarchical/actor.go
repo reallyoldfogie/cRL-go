@@ -107,8 +107,8 @@ func (a *Actor) Reset() {
 // that should be applied to the environment (the sub-policy's, since
 // that's what actually acts) for callers that don't need the full
 // Decision.
-func (a *Actor) Act(obs rl.Observation, rng *rand.Rand) (rl.Action, error) {
-	decision, err := a.ActWithInfo(obs, rng)
+func (a *Actor) Act(obs rl.Observation, mask []bool, rng *rand.Rand) (rl.Action, error) {
+	decision, err := a.ActWithInfo(obs, mask, rng)
 	if err != nil {
 		return 0, err
 	}
@@ -123,8 +123,13 @@ func (a *Actor) Act(obs rl.Observation, rng *rand.Rand) (rl.Action, error) {
 // The currently-active subgoal's sub-policy then chooses the actual
 // rl.Action from obs augmented with that subgoal (see
 // augmentObservation) — this happens every call, regardless of whether
-// a new subgoal was just chosen this step or several steps ago.
-func (a *Actor) ActWithInfo(obs rl.Observation, rng *rand.Rand) (Decision, error) {
+// a new subgoal was just chosen this step or several steps ago. mask,
+// when non-nil, is the caller's current rl.ActionMasker.ActionMask()
+// reading and is applied only to the sub-policy's primitive-action
+// choice — the meta-controller's subgoal choice has no "illegal
+// subgoal" concept, mirroring collectHierarchicalTrajectoryFromEnv's own
+// split (rollout.go).
+func (a *Actor) ActWithInfo(obs rl.Observation, mask []bool, rng *rand.Rand) (Decision, error) {
 	var metaDecision rl.Decision
 	metaDecisionMade := false
 
@@ -143,7 +148,7 @@ func (a *Actor) ActWithInfo(obs rl.Observation, rng *rand.Rand) (Decision, error
 		return Decision{}, fmt.Errorf("hierarchical: no sub-policy actor for subgoal %d", a.activeSubgoal)
 	}
 
-	subDecision, err := subActor.ActWithInfo(augmentObservation(obs, a.activeSubgoal, a.numSubgoals), nil, rng)
+	subDecision, err := subActor.ActWithInfo(augmentObservation(obs, a.activeSubgoal, a.numSubgoals), mask, rng)
 	if err != nil {
 		return Decision{}, err
 	}

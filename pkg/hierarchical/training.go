@@ -14,6 +14,7 @@ import (
 type trainingStep struct {
 	Observation rl.Observation
 	Action      rl.Action
+	Mask        []bool
 	OldLogProb  float32
 	Advantage   float32
 	Return      float32
@@ -52,6 +53,7 @@ func flattenScoredRollouts(scored []scoredRollout) []trainingStep {
 			steps = append(steps, trainingStep{
 				Observation: transition.Observation,
 				Action:      transition.Action,
+				Mask:        transition.Mask,
 				OldLogProb:  s.Rollout.LogProbs[t],
 				Advantage:   s.Advantages[t],
 				Return:      s.Returns[t],

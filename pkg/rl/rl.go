@@ -96,6 +96,42 @@ type ActionMasker interface {
 	ActionMask() []bool
 }
 
+// SubgoalAware is optionally implemented by an Environment that wants to
+// know which coarse subgoal a pkg/hierarchical meta-controller currently
+// has active, so it can translate that index into whatever its own,
+// caller-supplied meaning is (see pkg/hierarchical.Subgoal's own doc
+// comment: that package never assigns subgoal indices any meaning
+// itself - only the environment-specific caller does). Most
+// environments (snakeenv, gridworldenv, and every non-hierarchical
+// training path) have no such distinction and don't need to implement
+// this.
+//
+// Called by pkg/hierarchical's own rollout collection
+// (collectHierarchicalTrajectoryFromEnv/...RecurrentTrajectoryFromEnv)
+// immediately after each subgoal selection - both the first one at
+// episode start and every later one made when a Config.SubgoalInterval
+// boundary is reached - never once per primitive step, unlike
+// ActionMasker's own re-query-every-step contract, since a subgoal only
+// actually changes at those decision points.
+//
+// Deliberately NOT called by Actor/RecurrentActor's own live-inference
+// ActWithInfo: those are decoupled from any specific Environment by
+// design (ActWithInfo takes only an Observation, never an Environment),
+// so they have nothing to call this on. A caller driving live inference
+// against a real Environment (e.g. mc-rsi-trainer's own leapfrog
+// evaluation loop) can read the returned Decision's own ActiveSubgoal
+// field and call this interface itself instead - see Decision's doc
+// comment.
+type SubgoalAware interface {
+	// SetActiveSubgoal tells the environment which subgoal index is now
+	// active. May return an error if subgoal doesn't resolve to anything
+	// the environment knows how to act on (e.g. an index outside
+	// whatever subgoal-to-task mapping the caller configured) - such an
+	// error aborts rollout collection, the same way any other Step/Reset
+	// error already does.
+	SetActiveSubgoal(subgoal int) error
+}
+
 // Episode is one full trajectory: the ordered sequence of Transitions
 // collected between a Reset and the episode ending (Done, or the
 // collector's step limit), regardless of whether that's 80 grid moves in

@@ -602,7 +602,7 @@ func trainOnMinibatch(network *ppo.TrainingNetwork, adam *actorcritic.Adam, mini
 
 	network.ZeroGrad()
 	for _, step := range minibatch {
-		network.SetInput(step.Observation.Values, nil)
+		network.SetInput(step.Observation.Values, step.Mask)
 		network.SetStep(step.Action, step.OldLogProb, step.Advantage, step.Return)
 
 		network.Graph.Forward()

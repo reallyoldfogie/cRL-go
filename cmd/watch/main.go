@@ -252,7 +252,7 @@ func newActFunc(algo, checkpointPath, environmentID string, numSubgoals, subgoal
 				return nil, nil, err
 			}
 			return func(obs rl.Observation, rng *rand.Rand) (rl.Decision, string, map[string]any, error) {
-				decision, err := actor.ActWithInfo(obs, rng)
+				decision, err := actor.ActWithInfo(obs, nil, rng)
 				if err != nil {
 					return rl.Decision{}, "", nil, err
 				}
@@ -280,7 +280,7 @@ func newActFunc(algo, checkpointPath, environmentID string, numSubgoals, subgoal
 			return nil, nil, err
 		}
 		return func(obs rl.Observation, rng *rand.Rand) (rl.Decision, string, map[string]any, error) {
-			decision, err := actor.ActWithInfo(obs, rng)
+			decision, err := actor.ActWithInfo(obs, nil, rng)
 			if err != nil {
 				return rl.Decision{}, "", nil, err
 			}

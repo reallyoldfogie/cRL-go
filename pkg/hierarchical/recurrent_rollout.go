@@ -50,8 +50,12 @@ type HierarchicalRecurrentRollout struct {
 // state (the snapshot taken before Forward, i.e. what net.HPrevIn/
 // CPrevIn/ValueHPrevIn/ValueCPrevIn held when this call started) for the
 // caller to record onto a ppo.RecurrentRollout, mirroring
-// ppo.collectRecurrentTrajectoryFromEnv's own per-step recording.
-func selectFromRecurrentNetwork(net *actorcritic.RecurrentInferenceNetwork, obs rl.Observation, rng *rand.Rand) (index int, logProb, value float32, probabilities []float32, hPrev, cPrev, valueHPrev, valueCPrev []float32, err error) {
+// ppo.collectRecurrentTrajectoryFromEnv's own per-step recording. mask
+// behaves exactly as it does for selectFromNetworks (rollout.go) — nil
+// for the meta-controller (selectSubgoalRecurrent), the environment's
+// real action mask for a sub-policy's primitive-action choice (see
+// collectHierarchicalRecurrentTrajectoryFromEnv).
+func selectFromRecurrentNetwork(net *actorcritic.RecurrentInferenceNetwork, obs rl.Observation, mask []bool, rng *rand.Rand) (index int, logProb, value float32, probabilities []float32, hPrev, cPrev, valueHPrev, valueCPrev []float32, err error) {
 	hPrev = append([]float32(nil), net.HPrevIn.Val.Data...)
 	cPrev = append([]float32(nil), net.CPrevIn.Val.Data...)
 	valueHPrev = append([]float32(nil), net.ValueHPrevIn.Val.Data...)
@@ -60,12 +64,12 @@ func selectFromRecurrentNetwork(net *actorcritic.RecurrentInferenceNetwork, obs 
 	copy(net.Input.Val.Data, obs.Values)
 	net.Graph.Forward()
 
-	action, probabilities, _, err := reinforce.SampleMaskedActionWithProbabilities(net.PolicyOutput.Val, nil, rng)
+	action, probabilities, _, err := reinforce.SampleMaskedActionWithProbabilities(net.PolicyOutput.Val, mask, rng)
 	if err != nil {
 		return 0, 0, 0, nil, nil, nil, nil, nil, err
 	}
 
-	logProb = actionLogProb(net.PolicyOutput.Val, action)
+	logProb = maskedActionLogProb(net.PolicyOutput.Val, mask, action)
 	value = net.ValueOutput.Val.Data[0]
 
 	copy(net.HPrevIn.Val.Data, net.HOut.Val.Data)
@@ -78,9 +82,10 @@ func selectFromRecurrentNetwork(net *actorcritic.RecurrentInferenceNetwork, obs 
 
 // selectSubgoalRecurrent is selectFromRecurrentNetwork for the
 // meta-controller, mirroring selectSubgoal's own relationship to
-// selectFromNetwork.
+// selectFromNetwork. Never masked — see selectFromRecurrentNetwork's own
+// doc comment.
 func selectSubgoalRecurrent(net *actorcritic.RecurrentInferenceNetwork, obs rl.Observation, rng *rand.Rand) (subgoal Subgoal, logProb, value float32, probabilities, hPrev, cPrev, valueHPrev, valueCPrev []float32, err error) {
-	index, logProb, value, probabilities, hPrev, cPrev, valueHPrev, valueCPrev, err := selectFromRecurrentNetwork(net, obs, rng)
+	index, logProb, value, probabilities, hPrev, cPrev, valueHPrev, valueCPrev, err := selectFromRecurrentNetwork(net, obs, nil, rng)
 	if err != nil {
 		return 0, 0, 0, nil, nil, nil, nil, nil, fmt.Errorf("hierarchical: selecting subgoal: %w", err)
 	}
@@ -172,6 +177,9 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 	if err != nil {
 		return nil, err
 	}
+	if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
+		return nil, err
+	}
 	intervalObservation := observation
 	segmentEpisode := &rl.Episode{}
 	var segmentLogProbs, segmentValues []float32
@@ -205,7 +213,13 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 
 	for range episodeLen {
 		augmented := augmentObservation(observation, activeSubgoal, cfg.NumSubgoals)
-		actionIndex, subLogProb, subValue, _, subHPrev, subCPrev, subValueHPrev, subValueCPrev, err := selectFromRecurrentNetwork(subNets[activeSubgoal], augmented, rng)
+
+		var mask []bool
+		if masker, ok := env.(rl.ActionMasker); ok {
+			mask = masker.ActionMask()
+		}
+
+		actionIndex, subLogProb, subValue, _, subHPrev, subCPrev, subValueHPrev, subValueCPrev, err := selectFromRecurrentNetwork(subNets[activeSubgoal], augmented, mask, rng)
 		if err != nil {
 			return nil, fmt.Errorf("hierarchical: selecting action: %w", err)
 		}
@@ -221,6 +235,7 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 			Action:      action,
 			Reward:      result.Reward,
 			Done:        result.Done,
+			Mask:        mask,
 		})
 		segmentLogProbs = append(segmentLogProbs, subLogProb)
 		segmentValues = append(segmentValues, subValue)
@@ -245,6 +260,9 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 			intervalObservation = observation
 			activeSubgoal, metaLogProb, metaValue, metaProbability, metaHPrev, metaCPrev, metaValueHPrev, metaValueCPrev, err = selectSubgoalRecurrent(metaNet, intervalObservation, rng)
 			if err != nil {
+				return nil, err
+			}
+			if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
 				return nil, err
 			}
 			segmentEpisode = &rl.Episode{}

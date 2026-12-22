@@ -45,7 +45,7 @@ func TestActorMakesMetaDecisionOnFirstCallAndEveryInterval(t *testing.T) {
 	rng := rand.New(rand.NewPCG(10, 20))
 
 	for step := range testActorSubgoalInterval * 3 {
-		decision, err := actor.ActWithInfo(obs, rng)
+		decision, err := actor.ActWithInfo(obs, nil, rng)
 		require.NoError(t, err)
 
 		wantMetaDecision := step%testActorSubgoalInterval == 0
@@ -62,15 +62,15 @@ func TestActorResetForcesFreshMetaDecision(t *testing.T) {
 	obs := rl.Observation{Values: make([]float32, testActorObsSize)}
 	rng := rand.New(rand.NewPCG(10, 20))
 
-	_, err := actor.ActWithInfo(obs, rng)
+	_, err := actor.ActWithInfo(obs, nil, rng)
 	require.NoError(t, err)
-	midInterval, err := actor.ActWithInfo(obs, rng)
+	midInterval, err := actor.ActWithInfo(obs, nil, rng)
 	require.NoError(t, err)
 	require.False(t, midInterval.MetaDecisionMade, "second call within the interval should not re-decide")
 
 	actor.Reset()
 
-	decision, err := actor.ActWithInfo(obs, rng)
+	decision, err := actor.ActWithInfo(obs, nil, rng)
 	require.NoError(t, err)
 	assert.True(t, decision.MetaDecisionMade, "Reset must force a fresh meta-decision on the next call")
 }
@@ -84,10 +84,10 @@ func TestActMatchesActWithInfo(t *testing.T) {
 	obs := rl.Observation{Values: make([]float32, testActorObsSize)}
 
 	for step := range testActorSubgoalInterval * 2 {
-		action, err := actorForAct.Act(obs, rand.New(rand.NewPCG(uint64(step), uint64(step+1))))
+		action, err := actorForAct.Act(obs, nil, rand.New(rand.NewPCG(uint64(step), uint64(step+1))))
 		require.NoError(t, err)
 
-		decision, err := actorForInfo.ActWithInfo(obs, rand.New(rand.NewPCG(uint64(step), uint64(step+1))))
+		decision, err := actorForInfo.ActWithInfo(obs, nil, rand.New(rand.NewPCG(uint64(step), uint64(step+1))))
 		require.NoError(t, err)
 
 		assert.Equal(t, action, decision.SubDecision.Action)
