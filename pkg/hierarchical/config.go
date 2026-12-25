@@ -14,8 +14,14 @@ type Config struct {
 	// how many coarse subgoals it chooses among. What each index means
 	// is entirely up to the caller; see Subgoal's doc comment.
 	NumSubgoals int
-	// SubgoalInterval is the number of environment steps between
-	// meta-controller decisions.
+	// SubgoalInterval bounds how many environment steps a subgoal stays
+	// active before the meta-controller decides again. For an
+	// environment that doesn't implement rl.SubgoalTerminator it is a
+	// fixed interval: a decision exactly every SubgoalInterval steps. For
+	// one that does, the meta-controller also re-decides as soon as the
+	// active subgoal reports termination, so SubgoalInterval becomes a
+	// safety-valve cap on an activation that never terminates. It is also
+	// every sub-policy's BPTT chunk length (see MetaChunkLen).
 	SubgoalInterval int
 	// MetaHiddenSize and SubHiddenSize are the meta-controller's and
 	// every sub-policy's hidden layer width, respectively. Kept

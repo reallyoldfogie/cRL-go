@@ -89,6 +89,14 @@ func (a *RecurrentActor) Reset() {
 	}
 }
 
+// SubgoalTerminated mirrors Actor.SubgoalTerminated: the next
+// Act/ActWithInfo call makes a fresh meta-decision. Every wrapped
+// actor's carried (h, c) is kept - termination ends an activation, not
+// the episode.
+func (a *RecurrentActor) SubgoalTerminated() {
+	a.stepsSinceDecision = 0
+}
+
 // Act behaves like ActWithInfo, returning only the sampled rl.Action
 // that should be applied to the environment, mirroring Actor.Act.
 func (a *RecurrentActor) Act(obs rl.Observation, mask []bool, rng *rand.Rand) (rl.Action, error) {
@@ -105,6 +113,14 @@ func (a *RecurrentActor) Act(obs rl.Observation, mask []bool, rng *rand.Rand) (r
 // meta-controller's subgoal choice) — but against each wrapped
 // actorcritic.RecurrentActor instead of a stateless actorcritic.Actor.
 func (a *RecurrentActor) ActWithInfo(obs rl.Observation, mask []bool, rng *rand.Rand) (Decision, error) {
+	return a.ActWithActivation(obs, mask, rng, nil)
+}
+
+// ActWithActivation is ActWithInfo with an ActivationFunc hook: when a
+// meta-decision is made this call, activate (if non-nil) runs after the
+// subgoal is chosen and before the sub-policy acts, and may replace the
+// observation and mask the sub-policy acts on. See ActivationFunc.
+func (a *RecurrentActor) ActWithActivation(obs rl.Observation, mask []bool, rng *rand.Rand, activate ActivationFunc) (Decision, error) {
 	var metaDecision rl.Decision
 	metaDecisionMade := false
 
@@ -116,6 +132,15 @@ func (a *RecurrentActor) ActWithInfo(obs rl.Observation, mask []bool, rng *rand.
 		a.activeSubgoal = Subgoal(decision.Action)
 		metaDecision = decision
 		metaDecisionMade = true
+		if activate != nil {
+			freshObs, freshMask, replace, err := activate(a.activeSubgoal)
+			if err != nil {
+				return Decision{}, err
+			}
+			if replace {
+				obs, mask = freshObs, freshMask
+			}
+		}
 	}
 
 	subActor, ok := a.subActors[a.activeSubgoal]

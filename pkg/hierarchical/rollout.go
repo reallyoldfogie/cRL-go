@@ -17,20 +17,32 @@ import (
 const logProbEpsilon float32 = 1e-8
 
 // notifyActiveSubgoal calls env's rl.SubgoalAware hook (if implemented)
-// with the newly-selected subgoal - shared by both the non-recurrent and
-// recurrent rollout-collection loops, at every point either one assigns
-// a fresh activeSubgoal. A no-op, returning nil, for any env that
-// doesn't implement rl.SubgoalAware - see that interface's own doc
-// comment for why most environments don't need to.
-func notifyActiveSubgoal(env rl.Environment, subgoal Subgoal) error {
+// with the newly selected subgoal, and returns the observation the
+// sub-policy should act on next: env's rl.SubgoalActivationObserver
+// observation if it reports one for this activation, otherwise current
+// unchanged. A no-op returning current for any environment that doesn't
+// implement rl.SubgoalAware - see that interface's own doc comment.
+func notifyActiveSubgoal(env rl.Environment, subgoal Subgoal, current rl.Observation) (rl.Observation, error) {
 	aware, ok := env.(rl.SubgoalAware)
 	if !ok {
-		return nil
+		return current, nil
 	}
 	if err := aware.SetActiveSubgoal(int(subgoal)); err != nil {
-		return fmt.Errorf("hierarchical: notifying environment of active subgoal %d: %w", subgoal, err)
+		return rl.Observation{}, fmt.Errorf("hierarchical: notifying environment of active subgoal %d: %w", subgoal, err)
 	}
-	return nil
+	if observer, ok := env.(rl.SubgoalActivationObserver); ok {
+		if fresh, ok := observer.SubgoalActivationObservation(); ok {
+			return fresh, nil
+		}
+	}
+	return current, nil
+}
+
+// subgoalTerminated reports whether env implements rl.SubgoalTerminator
+// and reports that the active subgoal terminated on the most recent Step.
+func subgoalTerminated(env rl.Environment) bool {
+	terminator, ok := env.(rl.SubgoalTerminator)
+	return ok && terminator.SubgoalTermination() != ""
 }
 
 // HierarchicalRollout is one episode's worth of collected experience,
@@ -241,10 +253,10 @@ func collectHierarchicalTrajectoryFromEnv(
 	if err != nil {
 		return nil, err
 	}
-	if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
+	intervalObservation := observation
+	if observation, err = notifyActiveSubgoal(env, activeSubgoal, observation); err != nil {
 		return nil, err
 	}
-	intervalObservation := observation
 	segmentEpisode := &rl.Episode{}
 	var segmentLogProbs, segmentValues []float32
 	var intervalReward float32
@@ -307,7 +319,12 @@ func collectHierarchicalTrajectoryFromEnv(
 			break
 		}
 
-		if stepsSinceDecision >= cfg.SubgoalInterval {
+		// Re-decide when the active subgoal terminated on its own this
+		// step (rl.SubgoalTerminator), or when SubgoalInterval steps
+		// have passed since the last decision - a fixed interval for an
+		// environment that never reports termination, a safety-valve
+		// cap for one that does.
+		if subgoalTerminated(env) || stepsSinceDecision >= cfg.SubgoalInterval {
 			closeInterval(false)
 
 			intervalObservation = observation
@@ -315,7 +332,7 @@ func collectHierarchicalTrajectoryFromEnv(
 			if err != nil {
 				return nil, err
 			}
-			if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
+			if observation, err = notifyActiveSubgoal(env, activeSubgoal, observation); err != nil {
 				return nil, err
 			}
 			segmentEpisode = &rl.Episode{}

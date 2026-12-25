@@ -177,10 +177,10 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 	if err != nil {
 		return nil, err
 	}
-	if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
+	intervalObservation := observation
+	if observation, err = notifyActiveSubgoal(env, activeSubgoal, observation); err != nil {
 		return nil, err
 	}
-	intervalObservation := observation
 	segmentEpisode := &rl.Episode{}
 	var segmentLogProbs, segmentValues []float32
 	var segmentHPrevs, segmentCPrevs, segmentValueHPrevs, segmentValueCPrevs [][]float32
@@ -254,7 +254,12 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 			break
 		}
 
-		if stepsSinceDecision >= cfg.SubgoalInterval {
+		// Re-decide when the active subgoal terminated on its own this
+		// step (rl.SubgoalTerminator), or when SubgoalInterval steps
+		// have passed since the last decision - a fixed interval for an
+		// environment that never reports termination, a safety-valve
+		// cap for one that does.
+		if subgoalTerminated(env) || stepsSinceDecision >= cfg.SubgoalInterval {
 			closeInterval(false)
 
 			intervalObservation = observation
@@ -262,7 +267,7 @@ func collectHierarchicalRecurrentTrajectoryFromEnv(
 			if err != nil {
 				return nil, err
 			}
-			if err := notifyActiveSubgoal(env, activeSubgoal); err != nil {
+			if observation, err = notifyActiveSubgoal(env, activeSubgoal, observation); err != nil {
 				return nil, err
 			}
 			segmentEpisode = &rl.Episode{}

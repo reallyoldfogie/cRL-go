@@ -39,6 +39,19 @@ type Decision struct {
 // once at the start of every episode, before the first Act/ActWithInfo
 // call of that episode.
 //
+// ActivationFunc is ActWithActivation's hook, called once per
+// meta-decision with the newly chosen subgoal, after the
+// meta-controller decides and before that subgoal's sub-policy picks its
+// first action. It is the live-inference counterpart of the rollouts'
+// rl.SubgoalAware / rl.SubgoalActivationObserver handling: a caller
+// driving a real environment notifies it of the subgoal here and, when
+// replace is true, hands back the observation and action mask the
+// sub-policy should act on instead of the pre-decision ones (the
+// environment's observation and legal actions can depend on which
+// subgoal is active). The meta-decision itself always uses the
+// pre-decision observation. A non-nil error aborts the call.
+type ActivationFunc func(subgoal Subgoal) (obs rl.Observation, mask []bool, replace bool, err error)
+
 // Actor takes NumSubgoals and SubgoalInterval directly, rather than a
 // full Config, deliberately: Config's other fields (hidden
 // sizes/learning rates) describe how to train fresh networks and are
@@ -103,6 +116,19 @@ func (a *Actor) Reset() {
 	a.stepsSinceDecision = 0
 }
 
+// SubgoalTerminated tells Actor that the active subgoal terminated on its
+// own on the most recent environment step (e.g. the environment's
+// rl.SubgoalTerminator reported it), so the next Act/ActWithInfo call
+// makes a fresh meta-decision instead of waiting out the rest of
+// SubgoalInterval - the live-inference counterpart of the rollouts'
+// termination trigger. ActWithInfo takes only an observation, never an
+// Environment, so the caller driving the environment relays this.
+// Hidden state (RecurrentActor) is untouched: only the decision timing
+// changes.
+func (a *Actor) SubgoalTerminated() {
+	a.stepsSinceDecision = 0
+}
+
 // Act behaves like ActWithInfo, returning only the sampled rl.Action
 // that should be applied to the environment (the sub-policy's, since
 // that's what actually acts) for callers that don't need the full
@@ -130,6 +156,14 @@ func (a *Actor) Act(obs rl.Observation, mask []bool, rng *rand.Rand) (rl.Action,
 // subgoal" concept, mirroring collectHierarchicalTrajectoryFromEnv's own
 // split (rollout.go).
 func (a *Actor) ActWithInfo(obs rl.Observation, mask []bool, rng *rand.Rand) (Decision, error) {
+	return a.ActWithActivation(obs, mask, rng, nil)
+}
+
+// ActWithActivation is ActWithInfo with an ActivationFunc hook: when a
+// meta-decision is made this call, activate (if non-nil) runs after the
+// subgoal is chosen and before the sub-policy acts, and may replace the
+// observation and mask the sub-policy acts on. See ActivationFunc.
+func (a *Actor) ActWithActivation(obs rl.Observation, mask []bool, rng *rand.Rand, activate ActivationFunc) (Decision, error) {
 	var metaDecision rl.Decision
 	metaDecisionMade := false
 
@@ -141,6 +175,15 @@ func (a *Actor) ActWithInfo(obs rl.Observation, mask []bool, rng *rand.Rand) (De
 		a.activeSubgoal = Subgoal(decision.Action)
 		metaDecision = decision
 		metaDecisionMade = true
+		if activate != nil {
+			freshObs, freshMask, replace, err := activate(a.activeSubgoal)
+			if err != nil {
+				return Decision{}, err
+			}
+			if replace {
+				obs, mask = freshObs, freshMask
+			}
+		}
 	}
 
 	subActor, ok := a.subActors[a.activeSubgoal]

@@ -132,6 +132,50 @@ type SubgoalAware interface {
 	SetActiveSubgoal(subgoal int) error
 }
 
+// SubgoalActivationObserver is optionally implemented by a SubgoalAware
+// Environment whose observation depends on which subgoal is active (e.g.
+// the subgoal changes the target the observation measures distance to).
+// Without it, the first primitive action of a newly activated subgoal is
+// chosen from the observation the preceding Step (or Reset) returned,
+// which was built for the previous subgoal.
+//
+// pkg/hierarchical's rollouts query it immediately after each
+// SetActiveSubgoal call and, when ok is true, use the returned
+// observation in place of the one they held for the sub-policy's next
+// action. The meta-controller's own decision (and its recorded
+// transition) still uses the pre-switch observation: the decision was
+// made on the world as it was.
+type SubgoalActivationObserver interface {
+	// SubgoalActivationObservation returns the observation built by the
+	// most recent SetActiveSubgoal call, with ok true, if that call
+	// started a new activation that changed what the environment
+	// observes. ok is false if it didn't (e.g. a continuation of the
+	// same subgoal), in which case the caller keeps the observation it
+	// already holds.
+	SubgoalActivationObservation() (obs Observation, ok bool)
+}
+
+// SubgoalTerminator is optionally implemented by an Environment that can
+// report when the currently-active subgoal (see SubgoalAware) has
+// terminated on its own, without ending the outer episode - e.g. the
+// task a subgoal stands for just succeeded. This is the options
+// framework's termination condition β(s): a pkg/hierarchical
+// meta-controller can use it to re-decide as soon as an activation is
+// actually finished, instead of only at fixed Config.SubgoalInterval
+// boundaries.
+//
+// It is a side channel because StepResult deliberately carries no Info
+// map. Like ActionMasker it reflects state as of the most recent Step
+// call, and is re-queried after every Step.
+type SubgoalTerminator interface {
+	// SubgoalTermination returns a non-empty reason (e.g. "goto",
+	// "mine", "chain") if the active subgoal terminated on the most
+	// recent Step, or "" otherwise. It must return "" on any step whose
+	// StepResult.Done is true - the episode boundary already ends the
+	// activation - and "" after Reset until a later Step terminates one.
+	SubgoalTermination() string
+}
+
 // Episode is one full trajectory: the ordered sequence of Transitions
 // collected between a Reset and the episode ending (Done, or the
 // collector's step limit), regardless of whether that's 80 grid moves in
