@@ -58,23 +58,66 @@ import (
 func ExpandParams(p *Params, newInputSize, newOutputSize int) (*Params, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-
-	oldInputSize, oldOutputSize := p.InputSize(), p.OutputSize()
+	oldInputSize := p.InputSize()
 	if newInputSize < oldInputSize {
 		return nil, fmt.Errorf("actorcritic: ExpandParams: newInputSize %d is smaller than the current input size %d - shrinking is not supported", newInputSize, oldInputSize)
+	}
+	return expandParamsAt(p, oldInputSize, newInputSize-oldInputSize, newOutputSize)
+}
+
+// ExpandParamsAt is ExpandParams for features inserted in the middle of
+// the observation: count new features at observation index insertAt
+// (0 <= insertAt <= InputSize()), with every feature from insertAt on
+// moving up by count. Their first-layer weights start at zero, so the
+// network's output is unchanged whatever they hold. Slot blocks at or
+// after insertAt move with the features they read; inserting inside a
+// slot block is rejected. ExpandParams is the insertAt == InputSize()
+// case.
+//
+// Example: a hierarchical sub-policy's input is the observation plus the
+// active-subgoal one-hot, so new observation features belong at the old
+// observation size - before the one-hot, where augmentation puts them.
+func ExpandParamsAt(p *Params, insertAt, count, newOutputSize int) (*Params, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return expandParamsAt(p, insertAt, count, newOutputSize)
+}
+
+func expandParamsAt(p *Params, insertAt, count, newOutputSize int) (*Params, error) {
+	oldInputSize, oldOutputSize := p.InputSize(), p.OutputSize()
+	if insertAt < 0 || insertAt > oldInputSize || count < 0 {
+		return nil, fmt.Errorf("actorcritic: ExpandParams: cannot insert %d features at %d into a %d-feature input", count, insertAt, oldInputSize)
 	}
 	if newOutputSize < oldOutputSize {
 		return nil, fmt.Errorf("actorcritic: ExpandParams: newOutputSize %d is smaller than the current output size %d - shrinking is not supported", newOutputSize, oldOutputSize)
 	}
 
+	encoders := cloneEncoders(p.Encoders)
+	// Trunk input = every encoder's output, then the plain (non-block)
+	// features in observation order (slot_encoder.go). The new features
+	// are plain, so their trunk column is after the encoded outputs and
+	// after every plain feature before insertAt.
+	col := 0
+	plainBefore := insertAt
+	for _, e := range encoders {
+		col += e.Block.EncodedSize()
+		end := e.Block.Offset + e.Block.rawSize()
+		switch {
+		case e.Block.Offset >= insertAt:
+			e.Block.Offset += count
+		case end <= insertAt:
+			plainBefore -= e.Block.rawSize()
+		default:
+			return nil, fmt.Errorf("actorcritic: ExpandParams: inserting at observation index %d would split slot block %q (%d-%d)", insertAt, e.Block.Name, e.Block.Offset, end-1)
+		}
+	}
+	col += plainBefore
+
 	hidden := make([]Layer, len(p.Hidden))
 	for i, layer := range p.Hidden {
 		w := cloneMatrix(layer.W)
-		if i == 0 && newInputSize > oldInputSize {
-			// Appended observation features are plain (outside every slot
-			// block), and plain features come last in the trunk input
-			// (slot_encoder.go), so the new columns go at the end either way.
-			w = expandCols(w, p.TrunkInputSize()+newInputSize-oldInputSize)
+		if i == 0 && count > 0 {
+			w = insertCols(w, col, count)
 		}
 		hidden[i] = Layer{W: w, B: cloneMatrix(layer.B)}
 	}
@@ -87,7 +130,7 @@ func ExpandParams(p *Params, newInputSize, newOutputSize int) (*Params, error) {
 	return &Params{
 		Hidden: hidden,
 
-		Encoders: cloneEncoders(p.Encoders),
+		Encoders: encoders,
 		Wpi:      wpi, Bpi: bpi,
 		Wv: cloneMatrix(p.Wv), Bv: cloneMatrix(p.Bv),
 	}, nil
@@ -112,14 +155,24 @@ func ExpandParams(p *Params, newInputSize, newOutputSize int) (*Params, error) {
 // throughout, never sized against the observation or action space in
 // the first place.
 func ExpandRecurrentParams(rp *RecurrentParams, newInputSize, newOutputSize int) (*RecurrentParams, error) {
+	oldInputSize := rp.InputSize()
+	if newInputSize < oldInputSize {
+		return nil, fmt.Errorf("actorcritic: ExpandRecurrentParams: newInputSize %d is smaller than the current input size %d - shrinking is not supported", newInputSize, oldInputSize)
+	}
+	return ExpandRecurrentParamsAt(rp, oldInputSize, newInputSize-oldInputSize, newOutputSize)
+}
+
+// ExpandRecurrentParamsAt is ExpandParamsAt for a RecurrentParams (both
+// trunks; see ExpandRecurrentParams).
+func ExpandRecurrentParamsAt(rp *RecurrentParams, insertAt, count, newOutputSize int) (*RecurrentParams, error) {
 	rp.mu.RLock()
 	defer rp.mu.RUnlock()
 
-	policy, err := ExpandParams(rp.policyTrunk(), newInputSize, newOutputSize)
+	policy, err := ExpandParamsAt(rp.policyTrunk(), insertAt, count, newOutputSize)
 	if err != nil {
 		return nil, fmt.Errorf("actorcritic: ExpandRecurrentParams: policy trunk: %w", err)
 	}
-	value, err := ExpandParams(rp.valueTrunk(), newInputSize, newOutputSize)
+	value, err := ExpandParamsAt(rp.valueTrunk(), insertAt, count, newOutputSize)
 	if err != nil {
 		return nil, fmt.Errorf("actorcritic: ExpandRecurrentParams: value trunk: %w", err)
 	}
@@ -133,14 +186,15 @@ func ExpandRecurrentParams(rp *RecurrentParams, newInputSize, newOutputSize int)
 	}, nil
 }
 
-// expandCols returns a new matrix with m.Rows rows and newCols columns
-// (newCols > m.Cols): the first m.Cols columns are m's own data,
-// unchanged; every column beyond that is zero (mat.New's own
-// zero-value allocation - never written to here).
-func expandCols(m *mat.Matrix, newCols int) *mat.Matrix {
+// insertCols returns m with count zero columns inserted before column at.
+func insertCols(m *mat.Matrix, at, count int) *mat.Matrix {
+	newCols := m.Cols + count
 	out := mat.New(m.Rows, newCols)
 	for r := 0; r < m.Rows; r++ {
-		copy(out.Data[r*newCols:r*newCols+m.Cols], m.Data[r*m.Cols:(r+1)*m.Cols])
+		src := m.Data[r*m.Cols : (r+1)*m.Cols]
+		dst := out.Data[r*newCols : (r+1)*newCols]
+		copy(dst[:at], src[:at])
+		copy(dst[at+count:], src[at:])
 	}
 	return out
 }

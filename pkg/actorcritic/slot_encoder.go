@@ -285,27 +285,14 @@ func (c *chain) encodeInput(input *autograd.Var, encoders []encoderVars) *autogr
 			flat = append(flat, c.call(func() (*autograd.Var, error) { return autograd.RowSlice(input, pos, b.Offset-pos) }))
 		}
 		for gi, g := range b.Groups {
-			records := c.call(func() (*autograd.Var, error) {
-				return autograd.RowSlice(input, b.Offset+g.Start*b.SlotWidth, g.Count*b.SlotWidth)
-			})
-			folded := c.call(func() (*autograd.Var, error) { return autograd.FoldSlots(records, g.Count) })
-			presence := c.call(func() (*autograd.Var, error) { return autograd.RowSlice(folded, 0, 1) })
-			h := c.matMul(e.w1, folded)
-			h = c.addBias(h, e.b1)
-			h = c.addBias(h, e.groupBias[gi])
-			h = c.relu(h)
-			h = c.matMul(e.w2, h)
-			h = c.addBias(h, e.b2)
-			h = c.relu(h)
-			h = c.call(func() (*autograd.Var, error) { return autograd.MulBroadcastCols(h, presence) })
-			if g.Pool == SlotPoolConcat {
-				parts = append(parts, c.call(func() (*autograd.Var, error) { return autograd.UnfoldSlots(h, g.Count) }))
-				continue
+			pool := autograd.SlotPoolConcatenate
+			if g.Pool == SlotPoolSumMax {
+				pool = autograd.SlotPoolSumThenMax
 			}
-			parts = append(parts,
-				c.call(func() (*autograd.Var, error) { return autograd.SumPoolSlots(h, g.Count) }),
-				c.call(func() (*autograd.Var, error) { return autograd.MaxPoolSlots(h, g.Count) }),
-			)
+			spec := autograd.SlotEncodeSpec{Offset: b.Offset + g.Start*b.SlotWidth, Width: b.SlotWidth, Count: g.Count, Pool: pool}
+			parts = append(parts, c.call(func() (*autograd.Var, error) {
+				return autograd.SlotEncode(input, e.w1, e.b1, e.groupBias[gi], e.w2, e.b2, spec)
+			}))
 		}
 		pos = b.Offset + b.rawSize()
 	}
@@ -441,4 +428,27 @@ func (l InputLayout) Equal(o InputLayout) bool {
 		}
 	}
 	return true
+}
+
+// EncodeObservation runs p's slot encoders (the same graph the forward
+// pass uses) on one observation and returns the trunk input Hidden[0]
+// reads. Without encoders it returns a copy of obs. For diagnostics that
+// walk the trunk by hand (e.g. dead-unit probes); training and inference
+// go through the forward pass instead.
+func (p *Params) EncodeObservation(obs []float32) ([]float32, error) {
+	if len(obs) != p.InputSize() {
+		return nil, fmt.Errorf("actorcritic: EncodeObservation: got %d features, network takes %d", len(obs), p.InputSize())
+	}
+	if len(p.Encoders) == 0 {
+		return append([]float32(nil), obs...), nil
+	}
+	in := autograd.NewVar(len(obs), 1, autograd.FlagNone)
+	copy(in.Val.Data, obs)
+	c := &chain{}
+	out := c.encodeInput(in, buildEncoderVars(p.Encoders, autograd.Constant))
+	if c.err != nil {
+		return nil, c.err
+	}
+	autograd.BuildGraph(out).Forward()
+	return append([]float32(nil), out.Val.Data...), nil
 }

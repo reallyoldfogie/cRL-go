@@ -294,3 +294,23 @@ func TestExpandWithSlotEncoders(t *testing.T) {
 	assert.Equal(t, obsSize+2, grown.InputSize())
 	assert.Equal(t, layout, grown.ValueTrunk.Layout())
 }
+
+func TestEncodeObservationMatchesForwardEncoder(t *testing.T) {
+	layout, obsSize := testSlotLayout()
+	p, err := NewParamsWithLayout(rand.New(rand.NewPCG(9, 9)), layout, obsSize, 8, 4, 2)
+	require.NoError(t, err)
+	obs := make([]float32, obsSize)
+	for i := range obs {
+		obs[i] = float32(i%7) * 0.1
+	}
+	got, err := p.EncodeObservation(obs)
+	require.NoError(t, err)
+	assert.Equal(t, trunkInput(t, p, obs), got)
+	_, err = p.EncodeObservation(obs[:3])
+	assert.Error(t, err)
+
+	plain := NewParams(rand.New(rand.NewPCG(1, 1)), 5, 4, 3, 1)
+	same, err := plain.EncodeObservation([]float32{1, 2, 3, 4, 5})
+	require.NoError(t, err)
+	assert.Equal(t, []float32{1, 2, 3, 4, 5}, same)
+}
