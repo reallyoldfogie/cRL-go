@@ -57,6 +57,8 @@ type recurrentTrunkData struct {
 	Bpi    []float32         `json:"bpi"`
 	Wv     []float32         `json:"wv"`
 	Bv     []float32         `json:"bv"`
+
+	SlotEncoders []actorcritic.SlotEncoderData `json:"slot_encoders,omitempty"`
 }
 
 // recurrentNetworkCheckpointData is the on-disk JSON representation of
@@ -102,7 +104,7 @@ func recurrentTrunkDataFromParams(p *actorcritic.Params) *recurrentTrunkData {
 	for i, layer := range p.Hidden {
 		hidden[i] = hiddenLayerData{W: layer.W.Data, B: layer.B.Data}
 	}
-	return &recurrentTrunkData{Hidden: hidden, Wpi: p.Wpi.Data, Bpi: p.Bpi.Data, Wv: p.Wv.Data, Bv: p.Bv.Data}
+	return &recurrentTrunkData{Hidden: hidden, Wpi: p.Wpi.Data, Bpi: p.Bpi.Data, Wv: p.Wv.Data, Bv: p.Bv.Data, SlotEncoders: p.EncoderCheckpointData()}
 }
 
 // recurrentLSTMDataFromLayer converts one actorcritic.LSTMLayer to its
@@ -138,6 +140,7 @@ func recurrentTrunkFromData(data *recurrentTrunkData, inputSize, hiddenSize, out
 	return trunkFromData(trunkCheckpointData{
 		InputSize: inputSize, HiddenSize: hiddenSize, OutputSize: outputSize,
 		Hidden: data.Hidden, Wpi: data.Wpi, Bpi: data.Bpi, Wv: data.Wv, Bv: data.Bv,
+		SlotEncoders: data.SlotEncoders,
 	}, networkName)
 }
 

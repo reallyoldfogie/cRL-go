@@ -20,6 +20,9 @@ import (
 type Tensor struct {
 	Dims []int64
 	Data []float32
+	// Int64 holds an INT64 tensor's values (Slice/Reshape/Reduce* index
+	// inputs); Data is nil for such a tensor.
+	Int64 []int64
 }
 
 // rows/cols treat t as a 2D matrix; every tensor this package's
@@ -59,8 +62,15 @@ func Load(data []byte) (*Model, error) {
 
 	initializers := make(map[string]*Tensor, len(graph.GetInitializer()))
 	for _, t := range graph.GetInitializer() {
+		if t.GetDataType() == int32(onnxpb.TensorProto_INT64) {
+			initializers[t.GetName()] = &Tensor{
+				Dims:  append([]int64(nil), t.GetDims()...),
+				Int64: append([]int64(nil), t.GetInt64Data()...),
+			}
+			continue
+		}
 		if t.GetDataType() != int32(onnxpb.TensorProto_FLOAT) {
-			return nil, fmt.Errorf("onnxinfer: initializer %q: unsupported data type %d (only FLOAT is supported)", t.GetName(), t.GetDataType())
+			return nil, fmt.Errorf("onnxinfer: initializer %q: unsupported data type %d (only FLOAT and INT64 are supported)", t.GetName(), t.GetDataType())
 		}
 		initializers[t.GetName()] = &Tensor{
 			Dims: append([]int64(nil), t.GetDims()...),
@@ -214,6 +224,53 @@ func evalNode(node *onnxpb.NodeProto, values map[string]*Tensor) ([]*Tensor, err
 			return nil, err
 		}
 		return []*Tensor{evalUnary(a, tanhf)}, nil
+
+	case "Slice", "Reshape", "ReduceSum", "ReduceMax":
+		a, err := in(0)
+		if err != nil {
+			return nil, err
+		}
+		var idx []*Tensor
+		for i := 1; i < len(node.GetInput()); i++ {
+			t, err := in(i)
+			if err != nil {
+				return nil, err
+			}
+			if t.Data != nil || (t.Int64 == nil && len(t.Dims) == 0) {
+				return nil, fmt.Errorf("input %d must be an INT64 tensor", i)
+			}
+			idx = append(idx, t)
+		}
+		var out *Tensor
+		switch node.GetOpType() {
+		case "Slice":
+			out, err = evalSlice(a, idx)
+		case "Reshape":
+			out, err = evalReshape(a, idx)
+		case "ReduceSum":
+			out, err = evalReduce(node, a, idx, false)
+		default:
+			out, err = evalReduce(node, a, idx, true)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []*Tensor{out}, nil
+
+	case "Concat":
+		var parts []*Tensor
+		for i := range node.GetInput() {
+			t, err := in(i)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, t)
+		}
+		out, err := evalConcat(node, parts)
+		if err != nil {
+			return nil, err
+		}
+		return []*Tensor{out}, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported op %q — onnxinfer only executes the fixed op set pkg/onnxexport emits, not arbitrary ONNX models (see package doc comment)", node.GetOpType())

@@ -58,6 +58,11 @@ type checkpointData struct {
 	Wv  []float32 `json:"wv"`
 	Bv  []float32 `json:"bv"`
 
+	// SlotEncoders are the trunk's learned slot encoders (slot_encoder.go),
+	// absent for a network without them. InputSize stays the observation
+	// length; Hidden[0]'s width follows from it and these.
+	SlotEncoders []SlotEncoderData `json:"slot_encoders,omitempty"`
+
 	W0 []float32 `json:"w0,omitempty"`
 	B0 []float32 `json:"b0,omitempty"`
 	W1 []float32 `json:"w1,omitempty"`
@@ -103,6 +108,7 @@ func (p *Params) Save(w io.Writer, environmentID string, metadata checkpoint.Met
 		Bpi:           p.Bpi.Data,
 		Wv:            p.Wv.Data,
 		Bv:            p.Bv.Data,
+		SlotEncoders:  encoderDataFrom(p.Encoders),
 	}
 
 	if err := json.NewEncoder(w).Encode(data); err != nil {
@@ -143,11 +149,17 @@ func paramsFromCheckpointData(data checkpointData) (*Params, error) {
 		return nil, fmt.Errorf("actorcritic: loading checkpoint: no hidden layers")
 	}
 
+	encoders, err := encodersFromData(data.SlotEncoders, data.InputSize)
+	if err != nil {
+		return nil, err
+	}
+	trunkInputSize := layoutOf(encoders).TrunkInputSize(data.InputSize)
+
 	hidden := make([]Layer, len(data.Hidden))
 	for i, layerData := range data.Hidden {
 		fanIn := data.HiddenSize
 		if i == 0 {
-			fanIn = data.InputSize
+			fanIn = trunkInputSize
 		}
 		w := mat.New(data.HiddenSize, fanIn)
 		b := mat.New(data.HiddenSize, 1)
@@ -162,11 +174,12 @@ func paramsFromCheckpointData(data checkpointData) (*Params, error) {
 
 	valueHeadSize := 1
 	params := &Params{
-		Hidden: hidden,
-		Wpi:    mat.New(data.OutputSize, data.HiddenSize),
-		Bpi:    mat.New(data.OutputSize, 1),
-		Wv:     mat.New(valueHeadSize, data.HiddenSize),
-		Bv:     mat.New(valueHeadSize, 1),
+		Hidden:   hidden,
+		Wpi:      mat.New(data.OutputSize, data.HiddenSize),
+		Bpi:      mat.New(data.OutputSize, 1),
+		Wv:       mat.New(valueHeadSize, data.HiddenSize),
+		Bv:       mat.New(valueHeadSize, 1),
+		Encoders: encoders,
 	}
 
 	for _, field := range []checkpointField{

@@ -16,6 +16,9 @@ type paramVars struct {
 	Hidden   []layerVars
 	Wpi, Bpi *autograd.Var
 	Wv, Bv   *autograd.Var
+
+	// Encoders are the slot encoders' vars (nil without encoders).
+	Encoders []encoderVars
 }
 
 func (p paramVars) all() []*autograd.Var {
@@ -23,7 +26,11 @@ func (p paramVars) all() []*autograd.Var {
 	for _, l := range p.Hidden {
 		vars = append(vars, l.W, l.B)
 	}
-	return append(vars, p.Wpi, p.Bpi, p.Wv, p.Bv)
+	vars = append(vars, p.Wpi, p.Bpi, p.Wv, p.Bv)
+	for _, e := range p.Encoders {
+		vars = append(vars, e.all()...)
+	}
+	return vars
 }
 
 // chain mirrors pkg/policy/network.go's sticky-error op-chaining helper.
@@ -79,7 +86,7 @@ func (c *chain) softmax(a *autograd.Var) *autograd.Var {
 func buildForward(input *autograd.Var, p paramVars, policyMaskBias *autograd.Var) (policyOutput, valueOutput *autograd.Var, err error) {
 	c := &chain{}
 
-	a := input
+	a := c.encodeInput(input, p.Encoders)
 	for _, layer := range p.Hidden {
 		z := c.matMul(layer.W, a)
 		zb := c.add(z, layer.B)
@@ -116,6 +123,8 @@ func buildParamVars(params *Params, wrap func(*mat.Matrix) *autograd.Var) paramV
 		Bpi:    wrap(params.Bpi),
 		Wv:     wrap(params.Wv),
 		Bv:     wrap(params.Bv),
+
+		Encoders: buildEncoderVars(params.Encoders, wrap),
 	}
 }
 

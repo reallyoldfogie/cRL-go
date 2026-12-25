@@ -151,13 +151,21 @@ func at2D(t *Tensor, transpose bool, row, col int) float32 {
 	return t.Data[row*physCols+col]
 }
 
-// evalElementwise applies op to a and b, which must have identical
-// shapes — no broadcasting, since every Add/Mul this project's exporter
-// emits (the LSTM gate decomposition) only ever combines two tensors of
-// the same [1, hiddenSize] shape.
+// evalElementwise applies op to a and b. Shapes must be identical, except
+// that a 2D b of shape [rows, 1] broadcasts across a's columns (the slot
+// encoder's presence mask, pkg/onnxexport) - the only broadcast the
+// exporter emits.
 func evalElementwise(a, b *Tensor, op func(x, y float32) float32) (*Tensor, error) {
+	if len(a.Dims) == 2 && len(b.Dims) == 2 && b.Dims[1] == 1 && a.Dims[0] == b.Dims[0] && a.Dims[1] != 1 {
+		cols := int(a.Dims[1])
+		out := make([]float32, len(a.Data))
+		for i := range a.Data {
+			out[i] = op(a.Data[i], b.Data[i/cols])
+		}
+		return &Tensor{Dims: append([]int64(nil), a.Dims...), Data: out}, nil
+	}
 	if len(a.Data) != len(b.Data) {
-		return nil, fmt.Errorf("shape mismatch: %v vs %v (no broadcasting supported)", a.Dims, b.Dims)
+		return nil, fmt.Errorf("shape mismatch: %v vs %v (only [rows,1] broadcasting is supported)", a.Dims, b.Dims)
 	}
 	out := make([]float32, len(a.Data))
 	for i := range a.Data {
@@ -227,4 +235,99 @@ func evalSoftmax(node *onnxpb.NodeProto, a *Tensor) (*Tensor, error) {
 		}
 	}
 	return &Tensor{Dims: append([]int64(nil), a.Dims...), Data: out}, nil
+}
+
+// evalSlice implements ONNX Slice (opset 13+) for a 2D float tensor:
+// inputs starts, ends and optional axes (no steps), non-negative indices.
+func evalSlice(a *Tensor, idx []*Tensor) (*Tensor, error) {
+	if len(a.Dims) != 2 || len(idx) < 2 || len(idx) > 3 {
+		return nil, fmt.Errorf("Slice: want a 2D tensor plus starts, ends[, axes], got dims %v and %d index inputs", a.Dims, len(idx))
+	}
+	starts, ends := idx[0].Int64, idx[1].Int64
+	axes := []int64{0, 1}[:len(starts)]
+	if len(idx) == 3 {
+		axes = idx[2].Int64
+	}
+	if len(starts) != len(ends) || len(starts) != len(axes) {
+		return nil, fmt.Errorf("Slice: starts/ends/axes lengths differ")
+	}
+	lo := []int64{0, 0}
+	hi := []int64{a.Dims[0], a.Dims[1]}
+	for i, ax := range axes {
+		if ax < 0 || ax > 1 || starts[i] < 0 || ends[i] > a.Dims[ax] || starts[i] >= ends[i] {
+			return nil, fmt.Errorf("Slice: unsupported range [%d,%d) on axis %d of dims %v", starts[i], ends[i], ax, a.Dims)
+		}
+		lo[ax], hi[ax] = starts[i], ends[i]
+	}
+	rows, cols := hi[0]-lo[0], hi[1]-lo[1]
+	out := make([]float32, 0, rows*cols)
+	for r := lo[0]; r < hi[0]; r++ {
+		base := r * a.Dims[1]
+		out = append(out, a.Data[base+lo[1]:base+hi[1]]...)
+	}
+	return &Tensor{Dims: []int64{rows, cols}, Data: out}, nil
+}
+
+// evalReshape implements ONNX Reshape with an explicit, fully specified
+// target shape (no 0 or -1 entries).
+func evalReshape(a *Tensor, idx []*Tensor) (*Tensor, error) {
+	if len(idx) != 1 {
+		return nil, fmt.Errorf("Reshape: want one shape input")
+	}
+	shape := idx[0].Int64
+	n := int64(1)
+	for _, d := range shape {
+		if d <= 0 {
+			return nil, fmt.Errorf("Reshape: only explicit positive dims are supported, got %v", shape)
+		}
+		n *= d
+	}
+	if n != int64(len(a.Data)) {
+		return nil, fmt.Errorf("Reshape: %v has %d elements, target %v has %d", a.Dims, len(a.Data), shape, n)
+	}
+	return &Tensor{Dims: append([]int64(nil), shape...), Data: append([]float32(nil), a.Data...)}, nil
+}
+
+// evalReduce implements ONNX ReduceSum (opset 13+) / ReduceMax (opset
+// 18+) over axis 0 of a 2D tensor (axes given as an input), keepdims
+// defaulting to 1.
+func evalReduce(node *onnxpb.NodeProto, a *Tensor, idx []*Tensor, max bool) (*Tensor, error) {
+	if len(a.Dims) != 2 || len(idx) != 1 || len(idx[0].Int64) != 1 || idx[0].Int64[0] != 0 {
+		return nil, fmt.Errorf("%s: only axes=[0] on a 2D tensor is supported", node.GetOpType())
+	}
+	rows, cols := int(a.Dims[0]), int(a.Dims[1])
+	out := make([]float32, cols)
+	copy(out, a.Data[:cols])
+	for r := 1; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			v := a.Data[r*cols+c]
+			if max {
+				if v > out[c] {
+					out[c] = v
+				}
+			} else {
+				out[c] += v
+			}
+		}
+	}
+	dims := []int64{1, int64(cols)}
+	if intAttrOr(node, "keepdims", 1) == 0 {
+		dims = []int64{int64(cols)}
+	}
+	return &Tensor{Dims: dims, Data: out}, nil
+}
+
+// evalConcat implements ONNX Concat along axis 1 of [1, n] tensors.
+func evalConcat(node *onnxpb.NodeProto, parts []*Tensor) (*Tensor, error) {
+	if intAttrOr(node, "axis", 0) != 1 {
+		return nil, fmt.Errorf("Concat: only axis=1 is supported")
+	}
+	var out []float32
+	for _, p := range parts {
+		if len(p.Dims) != 2 || p.Dims[0] != 1 {
+			return nil, fmt.Errorf("Concat: only [1, n] inputs are supported, got %v", p.Dims)
+		}
+		out = append(out, p.Data...)
+	}
+	return &Tensor{Dims: []int64{1, int64(len(out))}, Data: out}, nil
 }

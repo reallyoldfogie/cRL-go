@@ -121,7 +121,8 @@ func appendLSTMGate(nodes []*onnxpb.NodeProto, initializers []*onnxpb.TensorProt
 //
 // matching actorcritic.buildRecurrentForward exactly (see recurrent_network.go).
 func appendLSTMBranch(nodes []*onnxpb.NodeProto, initializers []*onnxpb.TensorProto, prefix string, trunk *actorcritic.Params, lstm *actorcritic.LSTMLayer, hPrevName, cPrevName string) (outNodes []*onnxpb.NodeProto, outInitializers []*onnxpb.TensorProto, hOutName, cOutName string) {
-	nodes, initializers, trunkOut := appendTrunkHidden(nodes, initializers, prefix, ObservationInputName, trunk.Hidden)
+	nodes, initializers, trunkInput := appendEncodedInput(nodes, initializers, prefix, trunk)
+	nodes, initializers, trunkOut := appendTrunkHidden(nodes, initializers, prefix, trunkInput, trunk.Hidden)
 
 	nodes, initializers, fOut := appendLSTMGate(nodes, initializers, prefix, "f", lstm.WxF, lstm.WhF, lstm.BF, trunkOut, hPrevName, sigmoidNode)
 	nodes, initializers, iOut := appendLSTMGate(nodes, initializers, prefix, "i", lstm.WxI, lstm.WhI, lstm.BI, trunkOut, hPrevName, sigmoidNode)

@@ -326,8 +326,15 @@ func newRecurrentTrainer(settings config.Settings, cfg Config, env rl.Environmen
 		if err := validateRecurrentNetworkShape("meta-controller", metaParams, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals); err != nil {
 			return nil, err
 		}
+		if err := cfg.checkLayout("meta-controller", metaParams.PolicyTrunk.Layout()); err != nil {
+			return nil, err
+		}
 	} else {
-		metaParams = actorcritic.NewRecurrentParams(initRNG, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals, cfg.MetaNumHiddenLayers)
+		var err error
+		metaParams, err = cfg.newRecurrentNetwork(initRNG, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals, cfg.MetaNumHiddenLayers)
+		if err != nil {
+			return nil, fmt.Errorf("hierarchical: meta-controller: %w", err)
+		}
 	}
 	metaStream, err := newRecurrentStream(metaParams, cfg.MetaChunkLen, cfg.MetaLearningRate, settings, lossCfg)
 	if err != nil {
@@ -345,8 +352,15 @@ func newRecurrentTrainer(settings config.Settings, cfg Config, env rl.Environmen
 			if err := validateRecurrentNetworkShape(fmt.Sprintf("sub-policy %d", subgoal), params, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace()); err != nil {
 				return nil, err
 			}
+			if err := cfg.checkLayout(fmt.Sprintf("sub-policy %d", subgoal), params.PolicyTrunk.Layout()); err != nil {
+				return nil, err
+			}
 		} else {
-			params = actorcritic.NewRecurrentParams(initRNG, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace(), cfg.SubNumHiddenLayers)
+			var err error
+			params, err = cfg.newRecurrentNetwork(initRNG, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace(), cfg.SubNumHiddenLayers)
+			if err != nil {
+				return nil, fmt.Errorf("hierarchical: sub-policy %d: %w", subgoal, err)
+			}
 		}
 
 		stream, err := newRecurrentStream(params, cfg.SubgoalInterval, cfg.SubLearningRate, settings, lossCfg)

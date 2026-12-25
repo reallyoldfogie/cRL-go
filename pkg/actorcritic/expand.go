@@ -71,7 +71,10 @@ func ExpandParams(p *Params, newInputSize, newOutputSize int) (*Params, error) {
 	for i, layer := range p.Hidden {
 		w := cloneMatrix(layer.W)
 		if i == 0 && newInputSize > oldInputSize {
-			w = expandCols(w, newInputSize)
+			// Appended observation features are plain (outside every slot
+			// block), and plain features come last in the trunk input
+			// (slot_encoder.go), so the new columns go at the end either way.
+			w = expandCols(w, p.TrunkInputSize()+newInputSize-oldInputSize)
 		}
 		hidden[i] = Layer{W: w, B: cloneMatrix(layer.B)}
 	}
@@ -83,7 +86,9 @@ func ExpandParams(p *Params, newInputSize, newOutputSize int) (*Params, error) {
 
 	return &Params{
 		Hidden: hidden,
-		Wpi:    wpi, Bpi: bpi,
+
+		Encoders: cloneEncoders(p.Encoders),
+		Wpi:      wpi, Bpi: bpi,
 		Wv: cloneMatrix(p.Wv), Bv: cloneMatrix(p.Bv),
 	}, nil
 }

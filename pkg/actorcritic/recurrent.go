@@ -117,6 +117,20 @@ func NewRecurrentParams(rng *rand.Rand, inputSize, hiddenSize, outputSize, numHi
 	}
 }
 
+// NewRecurrentParamsWithLayout is NewRecurrentParams with learned slot
+// encoders for layout in front of both trunks (policy and value each get
+// their own, matching their separate trunks). inputSize is the
+// observation length. An empty layout is exactly NewRecurrentParams.
+func NewRecurrentParamsWithLayout(rng *rand.Rand, layout InputLayout, inputSize, hiddenSize, outputSize, numHiddenLayers int) (*RecurrentParams, error) {
+	if err := layout.Validate(inputSize); err != nil {
+		return nil, err
+	}
+	p := NewRecurrentParams(rng, layout.TrunkInputSize(inputSize), hiddenSize, outputSize, numHiddenLayers)
+	p.PolicyTrunk.Encoders = NewEncoders(rng, layout)
+	p.ValueTrunk.Encoders = NewEncoders(rng, layout)
+	return p, nil
+}
+
 // WarmStartRecurrentParams builds a RecurrentParams by reusing trunk
 // as-is (a deep copy, via Snapshot — trunk itself is never mutated,
 // matching Net2WiderNet/Net2DeeperNet's own contract) and adding a

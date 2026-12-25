@@ -163,3 +163,24 @@ func stringEntry(key, value string) *onnxpb.StringStringEntryProto {
 		Value: proto.String(value),
 	}
 }
+
+// int64Tensor is a 1D INT64 initializer (Slice/Reshape/Reduce* index
+// inputs).
+func int64Tensor(name string, values ...int64) *onnxpb.TensorProto {
+	return &onnxpb.TensorProto{
+		Name:      proto.String(name),
+		Dims:      []int64{int64(len(values))},
+		DataType:  proto.Int32(int32(onnxpb.TensorProto_INT64)),
+		Int64Data: append([]int64(nil), values...),
+	}
+}
+
+func opNode(opType, name string, inputs []string, output string, attrs ...*onnxpb.AttributeProto) *onnxpb.NodeProto {
+	return &onnxpb.NodeProto{
+		Name:      proto.String(name),
+		OpType:    proto.String(opType),
+		Input:     inputs,
+		Output:    []string{output},
+		Attribute: attrs,
+	}
+}

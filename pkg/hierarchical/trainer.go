@@ -295,11 +295,19 @@ func newTrainer(settings config.Settings, cfg Config, env rl.Environment, initRN
 		if err := validateActorCriticShape("meta-controller", metaParams, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals); err != nil {
 			return nil, err
 		}
-	} else {
-		metaParams = &ppo.ActorCriticParams{
-			Policy: actorcritic.NewParams(initRNG, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals, cfg.MetaNumHiddenLayers),
-			Value:  actorcritic.NewParams(initRNG, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals, cfg.MetaNumHiddenLayers),
+		if err := cfg.checkLayout("meta-controller", metaParams.Policy.Layout()); err != nil {
+			return nil, err
 		}
+	} else {
+		policy, err := cfg.newNetwork(initRNG, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals, cfg.MetaNumHiddenLayers)
+		if err != nil {
+			return nil, fmt.Errorf("hierarchical: meta-controller: %w", err)
+		}
+		value, err := cfg.newNetwork(initRNG, env.ObservationSize(), cfg.MetaHiddenSize, cfg.NumSubgoals, cfg.MetaNumHiddenLayers)
+		if err != nil {
+			return nil, fmt.Errorf("hierarchical: meta-controller: %w", err)
+		}
+		metaParams = &ppo.ActorCriticParams{Policy: policy, Value: value}
 	}
 	metaNetwork, err := ppo.NewTrainingNetwork(metaParams.Policy, metaParams.Value, lossConfigFrom(settings))
 	if err != nil {
@@ -318,11 +326,19 @@ func newTrainer(settings config.Settings, cfg Config, env rl.Environment, initRN
 			if err := validateActorCriticShape(fmt.Sprintf("sub-policy %d", subgoal), params, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace()); err != nil {
 				return nil, err
 			}
-		} else {
-			params = &ppo.ActorCriticParams{
-				Policy: actorcritic.NewParams(initRNG, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace(), cfg.SubNumHiddenLayers),
-				Value:  actorcritic.NewParams(initRNG, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace(), cfg.SubNumHiddenLayers),
+			if err := cfg.checkLayout(fmt.Sprintf("sub-policy %d", subgoal), params.Policy.Layout()); err != nil {
+				return nil, err
 			}
+		} else {
+			policy, err := cfg.newNetwork(initRNG, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace(), cfg.SubNumHiddenLayers)
+			if err != nil {
+				return nil, fmt.Errorf("hierarchical: sub-policy %d: %w", subgoal, err)
+			}
+			value, err := cfg.newNetwork(initRNG, env.ObservationSize()+cfg.NumSubgoals, cfg.SubHiddenSize, env.ActionSpace(), cfg.SubNumHiddenLayers)
+			if err != nil {
+				return nil, fmt.Errorf("hierarchical: sub-policy %d: %w", subgoal, err)
+			}
+			params = &ppo.ActorCriticParams{Policy: policy, Value: value}
 		}
 
 		network, err := ppo.NewTrainingNetwork(params.Policy, params.Value, lossConfigFrom(settings))

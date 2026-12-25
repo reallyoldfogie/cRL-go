@@ -66,7 +66,9 @@ func growTrunkInputSize(p *Params, addCols int) *Params {
 	}
 	return &Params{
 		Hidden: hidden,
-		Wpi:    cloneMatrix(p.Wpi), Bpi: cloneMatrix(p.Bpi),
+
+		Encoders: cloneEncoders(p.Encoders),
+		Wpi:      cloneMatrix(p.Wpi), Bpi: cloneMatrix(p.Bpi),
 		Wv: cloneMatrix(p.Wv), Bv: cloneMatrix(p.Bv),
 	}
 }
@@ -160,7 +162,9 @@ func growPolicyHeadRows(p *Params, addOutputs int, rng *rand.Rand) *Params {
 
 	return &Params{
 		Hidden: hidden,
-		Wpi:    wpi, Bpi: bpi,
+
+		Encoders: cloneEncoders(p.Encoders),
+		Wpi:      wpi, Bpi: bpi,
 		Wv: cloneMatrix(p.Wv), Bv: cloneMatrix(p.Bv),
 	}
 }

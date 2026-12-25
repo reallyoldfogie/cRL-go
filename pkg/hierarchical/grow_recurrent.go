@@ -80,7 +80,11 @@ func GrowRecurrentSubgoals(initial *RecurrentInitialParams, cfg Config, addCount
 		subs[subgoal] = grown
 	}
 	for i := oldCount; i < newCfg.NumSubgoals; i++ {
-		subs[Subgoal(i)] = actorcritic.NewRecurrentParams(rng, obsSize+newCfg.NumSubgoals, cfg.SubHiddenSize, actionSpace, cfg.SubNumHiddenLayers)
+		params, err := newCfg.newRecurrentNetwork(rng, obsSize+newCfg.NumSubgoals, cfg.SubHiddenSize, actionSpace, cfg.SubNumHiddenLayers)
+		if err != nil {
+			return nil, Config{}, fmt.Errorf("hierarchical: GrowRecurrentSubgoals: new sub-policy %d: %w", i, err)
+		}
+		subs[Subgoal(i)] = params
 	}
 
 	return &RecurrentInitialParams{Meta: grownMeta, Subs: subs}, newCfg, nil

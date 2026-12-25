@@ -1,6 +1,11 @@
 package hierarchical
 
-import "fmt"
+import (
+	"fmt"
+	"math/rand/v2"
+
+	"github.com/reallyoldfogie/cRL-go/pkg/actorcritic"
+)
 
 // Config holds the hierarchy-specific knobs that don't fit
 // config.Settings' shape (which assumes a single flat network). Knobs
@@ -60,6 +65,42 @@ type Config struct {
 	// strict-in-constructor split with pkg/ppo.newRecurrentTrainer;
 	// NewRecurrent itself requires this to be positive.
 	MetaChunkLen int
+
+	// Layout is the observation's slot-encoder layout (actorcritic
+	// slot_encoder.go), applied to the meta-controller and every
+	// sub-policy - each trunk gets its own learned encoder. The zero value
+	// means no encoders (raw observation into the trunk, as before). A
+	// sub-policy's subgoal one-hot is appended after the observation
+	// (augmentObservation), so it lands among the plain features and the
+	// block offsets hold for both. Initial params must carry the same
+	// layout.
+	Layout actorcritic.InputLayout
+}
+
+// newRecurrentNetwork creates fresh recurrent params with cfg.Layout's
+// encoders (none for the zero layout).
+func (cfg Config) newRecurrentNetwork(rng *rand.Rand, inputSize, hiddenSize, outputSize, numHiddenLayers int) (*actorcritic.RecurrentParams, error) {
+	if len(cfg.Layout.SlotBlocks) == 0 {
+		return actorcritic.NewRecurrentParams(rng, inputSize, hiddenSize, outputSize, numHiddenLayers), nil
+	}
+	return actorcritic.NewRecurrentParamsWithLayout(rng, cfg.Layout, inputSize, hiddenSize, outputSize, numHiddenLayers)
+}
+
+// newNetwork is newRecurrentNetwork's plain (non-recurrent) counterpart.
+func (cfg Config) newNetwork(rng *rand.Rand, inputSize, hiddenSize, outputSize, numHiddenLayers int) (*actorcritic.Params, error) {
+	if len(cfg.Layout.SlotBlocks) == 0 {
+		return actorcritic.NewParams(rng, inputSize, hiddenSize, outputSize, numHiddenLayers), nil
+	}
+	return actorcritic.NewParamsWithLayout(rng, cfg.Layout, inputSize, hiddenSize, outputSize, numHiddenLayers)
+}
+
+// checkLayout rejects initial params whose encoder layout differs from
+// cfg.Layout.
+func (cfg Config) checkLayout(name string, got actorcritic.InputLayout) error {
+	if !got.Equal(cfg.Layout) {
+		return fmt.Errorf("hierarchical: %s initial params' slot-encoder layout does not match Config.Layout", name)
+	}
+	return nil
 }
 
 // Validate reports whether cfg describes a usable hierarchical

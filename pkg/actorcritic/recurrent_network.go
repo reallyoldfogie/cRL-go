@@ -126,7 +126,7 @@ func buildLSTMVars(layer *LSTMLayer, wrap func(*mat.Matrix) *autograd.Var) lstmV
 func buildRecurrentForward(trunkInput *autograd.Var, pv paramVars, hPrev, cPrev *autograd.Var, lv lstmVars, policyMaskBias *autograd.Var) (policyOutput, valueOutput, hOut, cOut *autograd.Var, err error) {
 	c := &chain{}
 
-	a := trunkInput
+	a := c.encodeInput(trunkInput, pv.Encoders)
 	for _, layer := range pv.Hidden {
 		z := c.matMul(layer.W, a)
 		zb := c.addBias(z, layer.B)

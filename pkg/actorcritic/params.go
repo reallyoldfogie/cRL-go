@@ -49,6 +49,26 @@ type Params struct {
 	Hidden   []Layer
 	Wpi, Bpi *mat.Matrix
 	Wv, Bv   *mat.Matrix
+
+	// Encoders are the optional learned slot encoders in front of the
+	// trunk (see slot_encoder.go). nil means none: Hidden[0] reads the
+	// raw observation, exactly as before encoders existed. With
+	// encoders, Hidden[0] reads the encoded trunk input instead, so
+	// InputSize (the observation length) and TrunkInputSize differ.
+	Encoders []*SlotBlockEncoder
+}
+
+// NewParamsWithLayout is NewParams with learned slot encoders for
+// layout in front of the trunk. inputSize is the observation length; the
+// first hidden layer is sized for layout.TrunkInputSize(inputSize). An
+// empty layout is exactly NewParams.
+func NewParamsWithLayout(rng *rand.Rand, layout InputLayout, inputSize, hiddenSize, outputSize, numHiddenLayers int) (*Params, error) {
+	if err := layout.Validate(inputSize); err != nil {
+		return nil, err
+	}
+	p := NewParams(rng, layout.TrunkInputSize(inputSize), hiddenSize, outputSize, numHiddenLayers)
+	p.Encoders = NewEncoders(rng, layout)
+	return p, nil
 }
 
 // NewParams allocates Params for a network with the given layer sizes
@@ -99,10 +119,17 @@ func xavierBound(fanIn, fanOut int) float32 {
 // the value head is always width 1 regardless of OutputSize. HiddenSize
 // is every hidden layer's width (see Params' doc comment); use
 // NumHiddenLayers for how many of them there are.
-func (p *Params) InputSize() int       { return p.Hidden[0].W.Cols }
+func (p *Params) InputSize() int       { return observationSize(p.Hidden[0].W.Cols, p.Encoders) }
 func (p *Params) HiddenSize() int      { return p.Hidden[0].W.Rows }
 func (p *Params) OutputSize() int      { return p.Wpi.Rows }
 func (p *Params) NumHiddenLayers() int { return len(p.Hidden) }
+
+// TrunkInputSize is the first hidden layer's input width: InputSize
+// without encoders, the encoded width with them.
+func (p *Params) TrunkInputSize() int { return p.Hidden[0].W.Cols }
+
+// Layout reports the slot-encoder layout (empty without encoders).
+func (p *Params) Layout() InputLayout { return layoutOf(p.Encoders) }
 
 // Lock acquires p's write lock. Callers applying a gradient update to a
 // Params that other goroutines may concurrently Snapshot (e.g. a live
@@ -139,6 +166,8 @@ func (p *Params) Snapshot() *Params {
 		Bpi:    cloneMatrix(p.Bpi),
 		Wv:     cloneMatrix(p.Wv),
 		Bv:     cloneMatrix(p.Bv),
+
+		Encoders: cloneEncoders(p.Encoders),
 	}
 }
 

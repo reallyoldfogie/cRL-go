@@ -92,7 +92,8 @@ func ExportFeedforward(params *actorcritic.Params, envID string) (*onnxpb.ModelP
 	var nodes []*onnxpb.NodeProto
 	var initializers []*onnxpb.TensorProto
 
-	nodes, initializers, prev := appendTrunkHidden(nodes, initializers, "", ObservationInputName, params.Hidden)
+	nodes, initializers, trunkInput := appendEncodedInput(nodes, initializers, "", params)
+	nodes, initializers, prev := appendTrunkHidden(nodes, initializers, "", trunkInput, params.Hidden)
 
 	initializers = append(initializers,
 		matrixTensor("policy.w", params.Wpi),

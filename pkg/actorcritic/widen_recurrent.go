@@ -136,7 +136,9 @@ func widenRecurrentBranch(trunk *Params, lstm *LSTMLayer, oldHiddenSize, newHidd
 	return widenBranch{
 		trunk: &Params{
 			Hidden: hidden,
-			Wpi:    wpi, Bpi: cloneMatrix(trunk.Bpi),
+
+			Encoders: cloneEncoders(trunk.Encoders),
+			Wpi:      wpi, Bpi: cloneMatrix(trunk.Bpi),
 			Wv: wv, Bv: cloneMatrix(trunk.Bv),
 		},
 		lstm: widenedLSTM,

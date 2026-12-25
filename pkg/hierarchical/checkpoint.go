@@ -61,6 +61,11 @@ type trunkCheckpointData struct {
 	Bpi []float32 `json:"bpi"`
 	Wv  []float32 `json:"wv"`
 	Bv  []float32 `json:"bv"`
+
+	// SlotEncoders are the trunk's learned slot encoders, absent without
+	// them (actorcritic slot_encoder.go). InputSize stays the observation
+	// length.
+	SlotEncoders []actorcritic.SlotEncoderData `json:"slot_encoders,omitempty"`
 }
 
 // networkCheckpointData is the on-disk JSON representation of one
@@ -114,6 +119,8 @@ func toTrunkData(p *actorcritic.Params) trunkCheckpointData {
 		Bpi:        p.Bpi.Data,
 		Wv:         p.Wv.Data,
 		Bv:         p.Bv.Data,
+
+		SlotEncoders: p.EncoderCheckpointData(),
 	}
 }
 
@@ -145,11 +152,16 @@ func trunkFromData(data trunkCheckpointData, branchName string) (*actorcritic.Pa
 		return nil, fmt.Errorf("hierarchical: loading checkpoint: %s has no hidden layers", branchName)
 	}
 
+	encoders, err := actorcritic.EncodersFromCheckpointData(data.SlotEncoders, data.InputSize)
+	if err != nil {
+		return nil, fmt.Errorf("hierarchical: loading checkpoint: %s: %w", branchName, err)
+	}
+
 	hidden := make([]actorcritic.Layer, len(data.Hidden))
 	for i, layerData := range data.Hidden {
 		fanIn := data.HiddenSize
 		if i == 0 {
-			fanIn = data.InputSize
+			fanIn = actorcritic.TrunkInputSizeFor(data.InputSize, encoders)
 		}
 		w := mat.New(data.HiddenSize, fanIn)
 		b := mat.New(data.HiddenSize, 1)
@@ -164,11 +176,12 @@ func trunkFromData(data trunkCheckpointData, branchName string) (*actorcritic.Pa
 
 	valueHeadSize := 1
 	params := &actorcritic.Params{
-		Hidden: hidden,
-		Wpi:    mat.New(data.OutputSize, data.HiddenSize),
-		Bpi:    mat.New(data.OutputSize, 1),
-		Wv:     mat.New(valueHeadSize, data.HiddenSize),
-		Bv:     mat.New(valueHeadSize, 1),
+		Hidden:   hidden,
+		Wpi:      mat.New(data.OutputSize, data.HiddenSize),
+		Bpi:      mat.New(data.OutputSize, 1),
+		Wv:       mat.New(valueHeadSize, data.HiddenSize),
+		Bv:       mat.New(valueHeadSize, 1),
+		Encoders: encoders,
 	}
 
 	for _, field := range []networkField{

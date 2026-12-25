@@ -66,7 +66,9 @@ func Net2WiderNet(p *Params, newHiddenSize int, noiseStd float32, rng *rand.Rand
 
 	return &Params{
 		Hidden: hidden,
-		Wpi:    wpi, Bpi: cloneMatrix(p.Bpi),
+
+		Encoders: cloneEncoders(p.Encoders),
+		Wpi:      wpi, Bpi: cloneMatrix(p.Bpi),
 		Wv: wv, Bv: cloneMatrix(p.Bv),
 	}, nil
 }
@@ -151,10 +153,12 @@ func Net2DeeperNet(p *Params, atDepth int) (*Params, error) {
 
 	return &Params{
 		Hidden: hidden,
-		Wpi:    cloneMatrix(p.Wpi),
-		Bpi:    cloneMatrix(p.Bpi),
-		Wv:     cloneMatrix(p.Wv),
-		Bv:     cloneMatrix(p.Bv),
+
+		Encoders: cloneEncoders(p.Encoders),
+		Wpi:      cloneMatrix(p.Wpi),
+		Bpi:      cloneMatrix(p.Bpi),
+		Wv:       cloneMatrix(p.Wv),
+		Bv:       cloneMatrix(p.Bv),
 	}, nil
 }
 
