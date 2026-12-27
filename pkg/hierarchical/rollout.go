@@ -309,7 +309,10 @@ func collectHierarchicalTrajectoryFromEnv(
 		segmentLogProbs = append(segmentLogProbs, subLogProb)
 		segmentValues = append(segmentValues, subValue)
 
-		intervalReward += result.Reward
+		// The meta-controller is trained on the episode task's share of
+		// the reward (rl.TaskRewarder); the sub-policy above keeps the full
+		// step reward.
+		intervalReward += rl.TaskRewardOf(env, result)
 		stepsSinceDecision++
 		observation = result.Observation
 

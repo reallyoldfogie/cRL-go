@@ -176,6 +176,34 @@ type SubgoalTerminator interface {
 	SubgoalTermination() string
 }
 
+// TaskRewarder is optionally implemented by an Environment whose step
+// reward mixes the episode's own task with rewards for whatever subgoal
+// is active (see SubgoalAware). TaskReward is the part of the most
+// recent Step's reward that counts toward the episode's task: a
+// pkg/hierarchical meta-controller is trained on it instead of
+// StepResult.Reward, while the sub-policies keep StepResult.Reward.
+//
+// Without it, a meta-controller paid the full step reward learns to
+// pick whichever subgoal pays fastest, whether or not it serves the
+// episode (found live 2026-12-27: a 1-3 step goto subgoal, re-picked
+// about 44 times an episode, was most of the return).
+//
+// Like SubgoalTerminator it is a side channel reflecting the most recent
+// Step. An environment with no subgoal in control must return exactly
+// StepResult.Reward, so callers can use it unconditionally.
+type TaskRewarder interface {
+	TaskReward() float32
+}
+
+// TaskRewardOf returns env's TaskReward for the step that produced
+// result, or result.Reward if env doesn't implement TaskRewarder.
+func TaskRewardOf(env Environment, result StepResult) float32 {
+	if rewarder, ok := env.(TaskRewarder); ok {
+		return rewarder.TaskReward()
+	}
+	return result.Reward
+}
+
 // Episode is one full trajectory: the ordered sequence of Transitions
 // collected between a Reset and the episode ending (Done, or the
 // collector's step limit), regardless of whether that's 80 grid moves in
