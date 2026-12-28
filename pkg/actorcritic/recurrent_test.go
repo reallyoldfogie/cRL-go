@@ -96,3 +96,39 @@ func TestRecurrentParamsSnapshotIsIndependentDeepCopy(t *testing.T) {
 	assert.NotEqual(t, p.Trunk.Hidden[0].W.Data, snapshot.Trunk.Hidden[0].W.Data)
 	assert.NotEqual(t, p.LSTM.WxF.Data, snapshot.LSTM.WxF.Data)
 }
+
+// Trunk/LSTM alias the policy branch; a snapshot must keep that, or
+// training (which updates PolicyTrunk/PolicyLSTM) leaves the snapshot's
+// Trunk frozen and everything reading it stale.
+func TestRecurrentParamsSnapshotKeepsTheTrunkAlias(t *testing.T) {
+	p := NewRecurrentParams(rand.New(rand.NewPCG(7, 8)), 6, 4, 3, 2)
+	require.Same(t, p.Trunk, p.PolicyTrunk, "precondition: a fresh bundle aliases")
+
+	snapshot := p.Snapshot()
+	require.Same(t, snapshot.Trunk, snapshot.PolicyTrunk)
+	require.Same(t, snapshot.LSTM, snapshot.PolicyLSTM)
+	require.NotSame(t, snapshot.PolicyTrunk, snapshot.ValueTrunk, "split branches stay split")
+	require.NotSame(t, snapshot.PolicyLSTM, snapshot.ValueLSTM)
+
+	snapshot.PolicyTrunk.Hidden[0].W.Data[0] += 1
+	snapshot.PolicyLSTM.WxF.Data[0] += 1
+	assert.Equal(t, snapshot.PolicyTrunk.Hidden[0].W.Data[0], snapshot.Trunk.Hidden[0].W.Data[0], "an update to the policy branch shows through Trunk")
+	assert.Equal(t, snapshot.PolicyLSTM.WxF.Data[0], snapshot.LSTM.WxF.Data[0])
+
+	again := snapshot.Snapshot()
+	require.Same(t, again.Trunk, again.PolicyTrunk, "a snapshot of a snapshot aliases too")
+}
+
+// A bundle built before the branches were split sets only Trunk/LSTM,
+// which then serve as both branches; its snapshot keeps them shared.
+func TestRecurrentParamsSnapshotOfALegacyBundleKeepsOneSharedBranch(t *testing.T) {
+	p := NewRecurrentParams(rand.New(rand.NewPCG(7, 8)), 6, 4, 3, 2)
+	legacy := &RecurrentParams{Trunk: p.PolicyTrunk, LSTM: p.PolicyLSTM}
+
+	snapshot := legacy.Snapshot()
+	require.NotSame(t, legacy.Trunk, snapshot.Trunk)
+	require.Same(t, snapshot.Trunk, snapshot.PolicyTrunk)
+	require.Same(t, snapshot.PolicyTrunk, snapshot.ValueTrunk)
+	require.Same(t, snapshot.PolicyLSTM, snapshot.ValueLSTM)
+	assert.Equal(t, legacy.Trunk.Hidden[0].W.Data, snapshot.Trunk.Hidden[0].W.Data)
+}

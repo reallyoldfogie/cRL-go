@@ -208,13 +208,29 @@ func (p *RecurrentParams) Unlock() { p.mu.Unlock() }
 // doc comment. Clones Trunk's matrices directly, rather than calling
 // Trunk.Snapshot(), to keep p.mu the only lock that matters for this
 // bundle.
+//
+// The copy keeps p's own sharing: Trunk/LSTM are the same objects as the
+// copied PolicyTrunk/PolicyLSTM, as everywhere else they are built, and a
+// branch p shares between policy and value (a value built before the
+// branches were split) stays shared. Copying the aliases separately once
+// left Trunk frozen at the snapshot while training updated PolicyTrunk,
+// so anything reading Trunk (network-health probes, the legacy
+// checkpoint fields) saw stale weights for every snapshotted student.
 func (p *RecurrentParams) Snapshot() *RecurrentParams {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
+	policy, policyLSTM := p.policyTrunk().Snapshot(), p.policyLSTM().clone()
+	value, valueLSTM := policy, policyLSTM
+	if p.valueTrunk() != p.policyTrunk() {
+		value = p.valueTrunk().Snapshot()
+	}
+	if p.valueLSTM() != p.policyLSTM() {
+		valueLSTM = p.valueLSTM().clone()
+	}
 	return &RecurrentParams{
-		Trunk: p.policyTrunk().Snapshot(), LSTM: p.policyLSTM().clone(),
-		PolicyTrunk: p.policyTrunk().Snapshot(), ValueTrunk: p.valueTrunk().Snapshot(),
-		PolicyLSTM: p.policyLSTM().clone(), ValueLSTM: p.valueLSTM().clone(),
+		Trunk: policy, LSTM: policyLSTM,
+		PolicyTrunk: policy, ValueTrunk: value,
+		PolicyLSTM: policyLSTM, ValueLSTM: valueLSTM,
 	}
 }
